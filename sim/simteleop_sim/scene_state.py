@@ -104,6 +104,13 @@ def _stage():
     return sim_utils.SimulationContext.instance().stage
 
 
+def _env0(prim_path: str) -> str:
+    """A cfg prim path (``{ENV_REGEX_NS}``, ``env_.*`` or Isaac Lab 3.0's ``env_[^/]+``) for env_0."""
+    import re
+
+    return re.sub(r"env_(\[\^/\]\+|\.\*|[^/]+)", "env_0", prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0"))
+
+
 class SceneReader:
     """Resolves entity handles once and produces snapshots on demand."""
 
@@ -135,7 +142,7 @@ class SceneReader:
             from pxr import UsdGeom
 
             stage = _stage()
-            root = self.rack.cfg.prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0").replace("env_.*", "env_0")
+            root = _env0(self.rack.cfg.prim_path)
             prim = stage.GetPrimAtPath(root)
             tops = [p for p in UsdGeom.Xform(prim).GetPrim().GetAllChildren() if p.GetName().startswith("top_")] if prim.IsValid() else []
             if not tops:
@@ -181,13 +188,14 @@ class SceneReader:
         return _t(self.robot.data.root_pos_w)[0], _wxyz(_t(self.robot.data.root_quat_w)[0])
 
     def jacobian_ee(self) -> torch.Tensor:
-        """Geometric Jacobian of the gripper link, (6, n_joints), from the physics backend."""
-        view = getattr(self.robot, "root_physx_view", None)
-        if view is not None and hasattr(view, "get_jacobians"):
-            jac = view.get_jacobians()
-            # For a fixed-base articulation the Jacobian rows start at the first link after the root.
-            return _t(jac)[0, self.ee_idx - 1, :, :]
-        raise RuntimeError("no Jacobian from this physics backend (root_physx_view missing); run with --physics physx")
+        """Geometric Jacobian of the gripper link origin, (6, n_joints), world frame, any backend.
+
+        Isaac Lab 3.0's ``body_link_jacobian_w`` has shape (envs, bodies-1, 6, dofs) for a fixed-base
+        articulation: body row ``ee_idx - 1`` (the fixed root is omitted), columns in ``joint_names``
+        order (no base DoFs). Rows 0:3 linear, 3:6 angular -- what the IK expects.
+        """
+        jac = _t(self.robot.data.body_link_jacobian_w)
+        return jac[0, self.ee_idx - 1, :, :]
 
     def tool_axis_world(self) -> np.ndarray:
         _, q = self.ee_pose_w()
@@ -296,7 +304,7 @@ class SceneReader:
             from pxr import UsdPhysics
 
             stage = _stage()
-            root = self.robot.cfg.prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0").replace("env_.*", "env_0")
+            root = _env0(self.robot.cfg.prim_path)
             out = {}
             for prim in stage.Traverse():
                 if not str(prim.GetPath()).startswith(root) or not prim.IsA(UsdPhysics.Joint):
@@ -329,7 +337,7 @@ class SceneReader:
 
             stage = _stage()
             # cfg.prim_path is already the regex form (/World/envs/env_.*/Robot); we want env_0.
-            root = self.robot.cfg.prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0").replace("env_.*", "env_0")
+            root = _env0(self.robot.cfg.prim_path)
             cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])
             out = {}
             for n in names:

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Start the env server (Isaac Lab 3.0, kit-less) on the vials-to-rack task.
-#   simteleop-up                       headless, standalone PhysX, recording enabled
+#   simteleop-up                       headless, Newton MJWarp physics, recording enabled
 #   simteleop-up --gui                 with the OpenGL viewer on the DCV desktop
-#   simteleop-up --physics newton_mjwarp
+#   simteleop-up --physics physx       standalone PhysX instead (measured 2026-11-27: 28 vs 78 steps/s with both cameras)
 #   simteleop-up --dataset agent_vials_b --no-record --seed 7
 #   simteleop-up --installed-code      run the copy baked into the venv (default: /opt/simteleop/code sources)
 set -eo pipefail
@@ -10,7 +10,7 @@ set -eo pipefail
 . /etc/simteleop.env
 TASK=SimTeleop-So101-Vials-To-Rack
 DATASET=agent_vials_to_rack
-PHYSICS=${SIMTELEOP_PHYSICS:-physx}
+PHYSICS=${SIMTELEOP_PHYSICS:-newton_mjwarp}
 GUI=0; RECORD=1; SEED=101; DEV=1
 while [ $# -gt 0 ]; do
     case $1 in

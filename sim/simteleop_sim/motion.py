@@ -29,6 +29,8 @@ Motion = Generator[torch.Tensor, None, dict[str, Any]]
 STEP_HZ = 60.0  # env steps per second: sim dt 1/120 with decimation 2 (task_cfg)
 JAW_OPEN_RAD = math.radians(60.0)
 JAW_CLOSED_RAD = math.radians(-8.0)
+#: How far a commanded joint target may lead the measured joint during an IK move (see move_ee).
+MAX_TARGET_LEAD_RAD = math.radians(20.0)
 
 
 def _t(reader: SceneReader, values) -> torch.Tensor:
@@ -189,7 +191,14 @@ def move_ee(
         if biggest > max_step_rad:  # scale the whole step: per-joint clipping bends the direction
             delta = delta * (max_step_rad / biggest)
         targets = reader.last_targets.clone()
-        targets[:5] = _t(reader, np.clip(q_now[:5] + delta, lo[:5], hi[:5]))
+        # Integrate the IK step into the COMMANDED target, not the measured joints. The SO-101's
+        # position servos sag 3-6 deg under gravity at these gains (elbow 15 Nm/rad, 3.35 Nm cap;
+        # measured 2026-11-27 on the Isaac Lab 3.0 asset); a target that only leads the measured
+        # joint by max_step_rad cannot lift the arm, so descents worked and every lift stalled 8 cm
+        # short. The lead over the measured joint is capped so a blocked tool (finger on the mat,
+        # vial against the rack) does not wind the torque up without limit.
+        lead = np.clip(targets[:5].detach().cpu().numpy() + delta - q_now[:5], -MAX_TARGET_LEAD_RAD, MAX_TARGET_LEAD_RAD)
+        targets[:5] = _t(reader, np.clip(q_now[:5] + lead, lo[:5], hi[:5]))
         yield targets
         tcp_p, _ = reader.tcp_pose_w()
         pos_err = float(np.linalg.norm(tcp_p - tcp_target_w))

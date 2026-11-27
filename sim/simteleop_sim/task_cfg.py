@@ -11,9 +11,10 @@ agent-driven teleoperation server needs instead of an RL trainer:
 * a jaw/vial contact sensor the grasp verdict reads;
 * no rewards, terminations, curriculum resets or vial randomisation: the server owns the episode.
 
-Physics is selected with the tutorial's presets: ``physx`` (standalone PhysX via ``ovphysx``, the
-default here because it is closest to the Isaac Sim PhysX the primitives were tuned on) or
-``newton_mjwarp`` (the tutorial's own default). Pass ``--physics`` to the env server.
+Physics is selected with the tutorial's presets: ``newton_mjwarp`` (the tutorial's default and ours:
+measured 2026-11-27 on a g6e.4xlarge, 78 env steps/s with both cameras against 28 for standalone
+PhysX, 594 against 42 without cameras) or ``physx`` (standalone PhysX via ``ovphysx``, closest to the
+Isaac Sim PhysX the primitives were first tuned on). Pass ``--physics`` to the env server.
 
 Everything scene-related the agent can observe is named here; ``scene_state.SceneReader`` reads
 these names and nothing else touches Isaac Lab objects.
@@ -23,6 +24,7 @@ from __future__ import annotations
 import isaaclab.sim as sim_utils
 from isaaclab.assets import AssetBaseCfg, RigidObjectCfg
 from isaaclab.envs.mdp.actions import JointPositionActionCfg
+from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import SceneEntityCfg
@@ -38,7 +40,6 @@ from isaaclab_tutorial.tasks.place_vial.config.so101.env_cfg import (
     PHYSX_SOLVER_POSITION_ITERATIONS,
     SO101SceneCfg,
     SO101VialEnvCfg,
-    SupportSpawnCfg,
     VialSpawnCfg,
     WORKSHOP_CONTACT_MATERIAL,
 )
@@ -47,9 +48,12 @@ from isaaclab_tasks.utils import preset
 
 TASK_ID = "SimTeleop-So101-Vials-To-Rack"
 VIALS = ("vial_1", "vial_2", "vial_3")
-#: Authored vial positions on the mat, metres in the world frame (the mat is centred at x=0.22,
-#: y=0.02 and is 0.39 m square; the rack stands at x=0.18, y=0.08). Lying vials, caps towards +x.
-VIAL_POSITIONS = ((0.26, -0.10, 0.045), (0.32, -0.02, 0.045), (0.30, -0.16, 0.045))
+#: Authored vial positions on the mat, metres in the world frame: around the tutorial's own
+#: ``TABLETOP_VIAL_POSITION`` (0.231, -0.017), on the robot's right (-y) where the rack (x=0.18,
+#: y=0.08) is not. The arm's reach for a tilted top-down grasp ends near x=0.31 (measured on the
+#: workshop asset 2026-09-29 and again here 2026-11-27: a vial at x=0.37 was 16 cm out of reach).
+#: Lying vials, caps towards +x; the ``reset`` op adds +-2 cm and +-25 deg.
+VIAL_POSITIONS = ((0.20, -0.08, 0.045), (0.26, -0.03, 0.045), (0.26, -0.13, 0.045))
 #: Horizontal vial: +90 degrees about world Y, in Isaac Lab 3.0's (x, y, z, w) order.
 VIAL_HORIZONTAL_XYZW = (0.0, 0.7071068, 0.0, 0.7071068)
 CAMERA_WIDTH, CAMERA_HEIGHT = 640, 480
@@ -97,10 +101,12 @@ class VialsToRackSceneCfg(SO101SceneCfg):
         init_state=RigidObjectCfg.InitialStateCfg(pos=VIAL_POSITIONS[2], rot=VIAL_HORIZONTAL_XYZW),
     )
 
-    # The gray mat the workshop scene has (the tutorial adds it only in its sim2real preset).
+    # The gray mat the workshop scene has (the tutorial adds it only in its sim2real preset). A plain
+    # cuboid with the workshop contact material: the tutorial's ``SupportSpawnCfg`` carries Newton-only
+    # rolling-friction attributes.
     support = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/Support",
-        spawn=SupportSpawnCfg(
+        spawn=sim_utils.CuboidCfg(
             size=(0.39, 0.39, 0.005),
             rigid_props=sim_utils.UsdPhysicsRigidBodyCfg(kinematic_enabled=True),
             collision_props=sim_utils.UsdPhysicsCollisionCfg(),
@@ -127,19 +133,20 @@ class VialsToRackSceneCfg(SO101SceneCfg):
         data_types=["rgb"],
         width=CAMERA_WIDTH,
         height=CAMERA_HEIGHT,
-        update_period=0.0,
+        update_period=1.0 / 30.0,
         renderer_cfg=_rgb_renderer(),
     )
     # Overview camera where the workshop's Intel D455 stands: in front of the robot, looking back
-    # and down at the mat and rack. Quaternion in (x, y, z, w): yaw 180 deg then pitch down 35 deg.
+    # (-x) and down at the mat and rack. World convention (+x forward, +z up); quaternion in
+    # (x, y, z, w) = yaw 180 deg composed with pitch 35 deg down.
     camera_external_D455 = CameraCfg(
         prim_path="{ENV_REGEX_NS}/ExternalCamera",
         spawn=PinholeCameraCfg(focal_length=18.0, horizontal_aperture=20.955),
-        offset=CameraCfg.OffsetCfg(pos=(0.75, 0.02, 0.45), rot=(0.0, 0.3007058, 0.0, 0.9537170), convention="world"),
+        offset=CameraCfg.OffsetCfg(pos=(0.75, 0.02, 0.45), rot=(-0.3007058, 0.0, 0.9537170, 0.0), convention="world"),
         data_types=["rgb"],
         width=CAMERA_WIDTH,
         height=CAMERA_HEIGHT,
-        update_period=0.0,
+        update_period=1.0 / 30.0,
         renderer_cfg=_rgb_renderer(),
     )
 
@@ -170,7 +177,9 @@ class ObservationsCfg:
 
 @configclass
 class EventsCfg:
-    """Nothing: the server's ``reset`` op places the vials itself."""
+    """Only the standard reset to the authored scene state; the server's ``reset`` op then places the vials."""
+
+    reset_scene = EventTerm(func=mdp.reset_scene_to_default, mode="reset")
 
 
 @configclass
@@ -203,4 +212,21 @@ def make_env_cfg(physics: str, seed: int, device: str = "cuda:0") -> VialsToRack
     cfg = resolve_presets(VialsToRackEnvCfg(), [physics])
     cfg.seed = seed
     cfg.sim.device = device
+    if physics != "newton_mjwarp":
+        _drop_newton_contact_model()
     return cfg
+
+
+def _drop_newton_contact_model() -> None:
+    """Remove the tutorial's Newton contact initializer when PhysX runs the scene.
+
+    Importing the tutorial's env config registers a MODEL_INIT callback that writes MuJoCo contact
+    attributes into a Newton builder. Under PhysX the same contact model is the USD physics material
+    the spawners bind, and the callback fails on the missing ``mujoco:condim`` attribute.
+    """
+    from isaaclab.physics import PhysicsManager
+
+    for cid, entry in list(PhysicsManager._callbacks.items()):  # noqa: SLF001 -- no public lookup by name
+        if entry[3] == "so101_workshop_contact_model":
+            PhysicsManager.deregister_callback(cid)
+            print("[task_cfg] Newton contact model callback removed (PhysX backend)", flush=True)

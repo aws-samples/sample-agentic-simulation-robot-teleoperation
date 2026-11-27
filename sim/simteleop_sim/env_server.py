@@ -30,7 +30,7 @@ from simteleop_common import protocol as pr
 # --------------------------------------------------------------------------- CLI
 parser = argparse.ArgumentParser(description="SO-101 env server for agent teleoperation")
 parser.add_argument("--task", default="SimTeleop-So101-Vials-To-Rack", help="task id reported to the agent (the config is task_cfg.VialsToRackEnvCfg)")
-parser.add_argument("--physics", default="physx", choices=["physx", "newton_mjwarp"], help="physics preset: standalone PhysX (default) or Newton MJWarp")
+parser.add_argument("--physics", default="newton_mjwarp", choices=["newton_mjwarp", "physx"], help="physics preset: Newton MJWarp (default; 7x faster here) or standalone PhysX")
 parser.add_argument("--port", type=int, default=pr.DEFAULT_PORT)
 parser.add_argument("--host", default=pr.DEFAULT_HOST)
 parser.add_argument("--seed", type=int, default=101)
@@ -60,7 +60,7 @@ from simteleop_sim.scene_state import VIALS, SceneReader  # noqa: E402
 from simteleop_sim.task_cfg import VIAL_HORIZONTAL_XYZW, VIAL_POSITIONS, make_env_cfg  # noqa: E402
 
 #: Vial placement jitter applied by the ``reset`` op (the env itself has no randomising events).
-VIAL_JITTER_M = 0.03
+VIAL_JITTER_M = 0.02
 VIAL_YAW_JITTER_RAD = math.radians(25.0)
 
 QUICK_OPS = {"ping", "state", "bodies", "frame", "record", "shutdown"}

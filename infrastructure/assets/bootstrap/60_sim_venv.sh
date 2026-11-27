@@ -26,6 +26,12 @@ if [ -d .venv ] && [ "${FORCE:-0}" = "1" ]; then rm -rf .venv; fi
 # anything the lock does not already pin. ovphysx/ovrtx are the standalone PhysX and RTX backends.
 $U uv sync --locked --extra ovphysx --extra ovrtx
 PY=$TUT/.venv/bin/python
+# The tutorial's lock pairs ovphysx 0.5.11 with ovrtx 0.5.0 / ovstage 0.1.1, whose OmniClient runtimes
+# do not match: ovphysx then refuses to start ("Refusing OmniClient outside the matched OVStage
+# runtime", measured 2026-11-27). Isaac Lab 3.0.0 pins a matched trio in its own `ov` extra; use that.
+# (Also moves `packaging` to 23.x: ovphysx caps it below 24.)
+$U uv pip install --python "$PY" --extra-index-url https://pypi.nvidia.com \
+    "ovphysx==${SIMTELEOP_OVPHYSX:-0.6.4.72118723}" "ovrtx==${SIMTELEOP_OVRTX:-0.5.1.385782}" "ovstage==${SIMTELEOP_OVSTAGE:-0.2.1.385922}"
 # Our packages, non-editable, into the same venv. Built from a copy the user owns (the synced tree
 # is root-owned). simteleop-up runs the synced sources via PYTHONPATH by default; this baked copy is
 # what `simteleop-up --installed-code` runs.
@@ -36,12 +42,15 @@ rm -rf "$SRC"
 # LeRobot for the dataset writer. --no-deps so nothing in the tutorial's lock (torch, numpy) moves;
 # the handful of imports the dataset module needs are listed in sim/pyproject.toml [lerobot].
 $U uv pip install --python "$PY" --no-deps "lerobot @ git+https://github.com/huggingface/lerobot.git@${SIMTELEOP_LEROBOT_REF:-v0.7.0}"
-$U uv pip install --python "$PY" -r <(cd "$CODE/sim" && "$PY" - <<'EOF'
-import tomllib, sys
+REQ=$(mktemp); chmod 0644 "$REQ"
+(cd "$CODE/sim" && "$PY" - <<'EOF'
+import tomllib
 d = tomllib.load(open("pyproject.toml", "rb"))
 print("\n".join(d["project"]["optional-dependencies"]["lerobot"]))
 EOF
-)
+) > "$REQ"
+$U uv pip install --python "$PY" -r "$REQ"
+rm -f "$REQ"
 # Self-test: the stack imports, sees the GPU, and the tutorial assets are real files.
 $U "$PY" - <<'EOF'
 import importlib.metadata as m, torch, warp
