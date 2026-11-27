@@ -6,7 +6,7 @@
 #
 # The box runs the sim package from /opt/simteleop/code (simteleop-up mounts it over the image's copy),
 # so sim/common changes take effect on the next simteleop-up; the agent package is reinstalled into
-# its venv here. The simulator image itself is rebuilt only by `sudo simteleop-build-image` (FORCE=1).
+# its venv here. The simulator venv itself is rebuilt only by `sudo simteleop-build-sim` (FORCE=1).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 STACK=${SIMTELEOP_STACK:-SimTeleopPlatform}

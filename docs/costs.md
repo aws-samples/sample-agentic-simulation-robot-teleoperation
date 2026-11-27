@@ -15,8 +15,8 @@ calls the agent makes. Prices below are on-demand list prices at the time of wri
 The instance is billed whether or not anything runs on it. Left on for a day, a `g6e.4xlarge` costs
 US$70–100 — more than a hundred agent episodes. **Stop it when you are done** (`scripts/remote --stop`);
 the Elastic IP and the data stay, and `scripts/remote --start` brings it back in about a minute. The
-first boot adds about 45 minutes of instance time for the simulator image build; the 400 GB root
-volume costs about US$30 per month while the instance exists, stopped or not.
+first boot adds about 10 minutes of instance time for the desktop and the simulator venv; the 200 GB root
+volume costs about US$16 per month while the instance exists, stopped or not.
 
 ## Bedrock (the agent's model calls)
 
@@ -42,7 +42,7 @@ tokens, about US$0.31. Cost Explorer or your bill is the authoritative figure. O
 |---|---|---|
 | Instance time while collecting | measured: 5.1 h for 100 episodes, plus ~15 min of `simteleop-up` and publish, on a `g6e.4xlarge` at ≈ US$3.5/h | ≈ US$19 |
 | Bedrock | measured US$4.78 (lower bound, see above); up to ≈ US$31 if the full context is billed | US$5–31 |
-| First boot (once per deployment) | ~45 min of instance time for the image build | ≈ US$3 |
+| First boot (once per deployment) | ~10 min of instance time for the desktop and the simulator venv | ≈ US$0.70 |
 | S3 | ~5 GB of videos and parquet for 100 episodes | < US$1 per month |
 | **Total** | | **≈ US$27–54**, if the instance is stopped when the run ends |
 

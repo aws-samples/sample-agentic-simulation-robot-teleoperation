@@ -54,7 +54,7 @@ Rules learned the hard way (all measured; the numbers are in the code comments n
   stall; keep it.
 - Friction holds a grasped object at the angle it was grasped; gravity does not re-align it. If you
   need a different in-hand angle, use a constraint (the mat, a wall) as `pick_vial`'s regrip does.
-- Wrist_Pitch is ±95°: for the SO-101 the tool pitch below horizontal ≈ Pitch + Elbow + Wrist_Pitch − 10°
+- wrist_flex is ±95°: for the SO-101 the tool pitch below horizontal ≈ shoulder_lift + elbow_flex + wrist_flex − 10° (measured on the workshop asset; re-check on the Isaac Lab 3.0 asset)
   (degrees). A hold that needs the tool pointing UP by α forces Pitch + Elbow ≤ 85° − α and the arm
   cannot also reach low, near targets. Prefer tool-down or horizontal holds.
 - Settle (`mo.hold`) before measuring; the contact sensor and poses lag a step or two.

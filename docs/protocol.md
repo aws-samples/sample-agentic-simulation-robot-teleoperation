@@ -25,7 +25,7 @@ and `wall_seconds`.
 Snapshot fields: `step`, `sim_time_s`, `joints_rad`, `joints_lerobot`, `joint_targets_rad`,
 `ee_position`, `ee_quaternion` (w,x,y,z), `tool_axis_world`, `jaw_opening_rad`, `contact_vials`,
 `grasped_vial`, `vials[]` (`name`, `position`, `quaternion`, `axis_world` (cap direction, local +z),
-`centre`, `tilt_deg` (from vertical), `vertical` (tilt < 15°), `in_rack` (lower end inside the rack
+`centre`, `tilt_deg` (from vertical), `vertical` (tilt ≤ 26°), `in_rack` (lower end inside the rack
 footprint below the slot entry), `seated` (lower end ≥ 4 cm down a hole), `placed` (= vertical and
 seated: the placement verdict), `speed_mps`), `rack_position`, `rack_quaternion`,
 `rack_slots_world[]`, `rack_slots_free[]`, `recording`, `task`.

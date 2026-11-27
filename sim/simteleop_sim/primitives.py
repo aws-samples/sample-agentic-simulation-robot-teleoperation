@@ -350,6 +350,8 @@ def place_in_rack(reader: SceneReader, ik: mo.IKSolver, slot: int | None = None,
     # Open slowly: a quick jaw swing flicks the standing vial over (the cage has no hole walls to catch it).
     log["release"] = yield from mo.gripper(reader, mo.JAW_OPEN_RAD, duration_s=2.0, settle_s=0.3)
     yield from mo.hold(reader, int(1.0 * mo.STEP_HZ))
+    v, _ = vial_now()
+    log["tilt_after_release_deg"] = v.tilt_deg  # before the retreat: tells a flick on release from a knock on the way out
     retreat_p = lower_p + np.array([0.0, 0.0, 0.08])
     log["retreat"] = yield from mo.move_ee(reader, ik, retreat_p, place_q, timeout_s=3.0, pos_tol_m=0.015, axis_tol_deg=30.0)
     yield from mo.hold(reader, int(0.7 * mo.STEP_HZ))

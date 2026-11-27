@@ -24,13 +24,13 @@ from the agent's own report, so the data you collect is labelled by measurement.
 - **Labels you can trust.** Primitives return verdicts measured from the simulator (contact force,
   lift height, tilt, seating depth), and the episode runner re-judges every episode from ground truth.
   The model cannot loosen a criterion; it can only choose what to try next.
-- **Standard output.** The upstream scene's own LeRobot recorder writes the dataset, so the format,
+- **Standard output.** LeRobot's own `LeRobotDataset` writer writes the dataset, so the format,
   units and camera names are exactly what a human-teleoperated session would produce. Train and
   evaluate with the upstream scripts unchanged.
 - **Reproducible and self-contained.** The scene comes from NVIDIA's
-  [Sim-to-Real SO-101 Workshop](https://github.com/isaac-sim/Sim-to-Real-SO-101-Workshop) at a pinned
-  commit; the simulator image is built on the instance from the workshop's Dockerfile. Nothing from
-  it is copied into this repository.
+  [IsaacLabTutorial](https://github.com/isaac-sim/IsaacLabTutorial) at a pinned commit; the simulator
+  environment is built on the instance from the tutorial's own locked `uv` project. Nothing from it is
+  copied into this repository.
 - **Built to be extended.** Robot-specific code is confined to three files; coding-agent
   [skills](./skills/README.md) walk through adding a primitive, debugging a grasp and porting the
   platform to another robot or scene.
@@ -38,7 +38,7 @@ from the agent's own report, so the data you collect is labelled by measurement.
 | | |
 |---|---|
 | Robot | SO-101 arm, 5 joints + gripper (6-dim state and action) |
-| Simulator | Isaac Lab 2.3.2 (Isaac Sim 5.x) with the CVE-2026-65141 fix backported, headless or on a NICE DCV desktop — see [Security](#security) |
+| Simulator | Isaac Lab 3.0.0, kit-less: Newton MJWarp physics, standalone RTX cameras, no Isaac Sim — headless or on a NICE DCV desktop |
 | Task | three vials on a mat, a four-slot rack: pick a vial, stand it in a free slot (with a domain-randomised variant) |
 | Operator | Strands agent on Amazon Bedrock — GPT-6 Astra by default, any Bedrock model via `--model` |
 | Output | LeRobot v3 dataset: state and action (6), two camera streams (gripper and overview), 30 fps, plus a per-episode manifest with the measured verdict |
@@ -47,24 +47,24 @@ from the agent's own report, so the data you collect is labelled by measurement.
 ## How it works
 
 ```
-   GPU instance (host)                          simulator container (Isaac Lab Python)
+   GPU instance (host)                          simulator venv (Isaac Lab 3.0.0, kit-less)
  ┌──────────────────────────┐   JSON lines     ┌─────────────────────────────────────────┐
  │ simteleop-agent          │  TCP :7010       │ simteleop_sim.env_server                │
- │  Strands agent (Bedrock) ├─────────────────►│  gym.make(<workshop task>)              │
+ │  Strands agent (Bedrock) ├─────────────────►│  gym.make(SimTeleop-So101-Vials-To-Rack)│
  │  tools: describe_scene,  │◄─────────────────┤  steps the physics at 60 Hz             │
  │   look, pick_vial,       │  verdicts,       │  ground truth: vials, rack, contact     │
  │   place_in_rack, move_*, │  camera JPEGs,   │  motions: joint interp, diff-IK, jaw    │
  │   recording              │  scene state     │  primitives with measured verdicts      │
- └──────────────────────────┘                  │  workshop LeRobotRecorder (30 fps)      │
+ └──────────────────────────┘                  │  LeRobot v3 dataset writer (30 fps)     │
                                                └─────────────────────────────────────────┘
 ```
 
-The **environment server** runs inside the simulator container. It loads the workshop task, steps the
-physics, reads ground truth (object poses, contact forces, joint states) and exposes two kinds of
-tools over a small JSON protocol: **verified primitives** (`pick_vial`, `place_in_rack`, `home`) that
-return a measured verdict, and **low-level moves** (`move_gripper_to`, `jog_joints`, `gripper`) for
+The **environment server** runs as a plain process in the simulator venv on the instance. It loads
+the tutorial task, steps the physics, reads ground truth (object poses, contact forces, joint states)
+and exposes two kinds of tools over a small JSON protocol: **verified primitives** (`pick_vial`,
+`place_in_rack`, `home`) that return a measured verdict, and **low-level moves** (`move_gripper_to`, `jog_joints`, `gripper`) for
 genuine teleoperation when a primitive cannot serve. A placement counts only if the vial stands within
-15° of vertical and is seated in the slot.
+26° of vertical (the tutorial rack's own criterion) and is seated in the slot.
 
 The **agent** runs on the host with the instance role's Bedrock access. It sees the scene through
 ground truth and two cameras, calls the tools, and controls the recorder. `place_in_rack` hands back an
@@ -82,7 +82,8 @@ Prerequisites: an AWS account with [Bedrock model access](https://docs.aws.amazo
 enabled for the model you will use, the AWS CLI and CDK CLI, Python 3.9+, and a workstation with
 credentials for the account. Nothing else is installed locally; everything runs on the instance.
 
-**1. Deploy** (about an hour to a ready platform, most of it the simulator image build on first boot):
+**1. Deploy** (first boot installs the desktop and builds the simulator venv — about 4 minutes for
+the venv):
 
 ```bash
 git clone <this repository> && cd sim-teleop-platform
@@ -97,13 +98,13 @@ scripts/remote grep -c "the platform is ready" /var/log/simteleop-bootstrap.log 
 ```
 
 `operatorPrincipalArns` names who may operate the instance (the IAM role or user you run the scripts
-as). Other context keys — instance type, availability zone, volume size, workshop commit, model id —
+as). Other context keys — instance type, availability zone, volume size, tutorial commit, model id —
 are listed in [`infrastructure/README.md`](./infrastructure/README.md).
 
 **2. Collect** (from the same workstation; the scripts talk to the instance over SSM, no SSH):
 
 ```bash
-scripts/remote simteleop-up                 # simulator container + environment server, headless
+scripts/remote simteleop-up                 # environment server in the simulator venv, headless
 scripts/remote simteleop-status             # environment server answering, 3 vials, 4 free slots
 scripts/remote simteleop-agent --check      # dependencies, environment server, one Bedrock call
 scripts/remote --detach ep1 simteleop-agent --episodes 5 --out /home/ubuntu/simteleop/runs/ep1
@@ -146,7 +147,7 @@ agreed. Scripted pick-and-place, with no model, takes about 75 s per episode.
 | Item | Approximate cost |
 |---|---|
 | GPU instance, `g6e.4xlarge` / `g7e.4xlarge` | US$3–4 / US$5–8 per hour **while running, idle or not** |
-| Root volume (400 GB) | about US$30 per month while the instance exists |
+| Root volume (200 GB) | about US$16 per month while the instance exists |
 | Bedrock, GPT-6 Astra | US$0.05–0.30 per agent episode |
 | An agent episode, all in | about US$0.25–0.50; a scripted episode about US$0.07 |
 | A 100-episode dataset | about US$30–55 if the instance is stopped afterwards |
@@ -193,20 +194,9 @@ and there are no alarms. What to change before sharing the instance or the accou
 [`docs/security.md`](./docs/security.md). To report a vulnerability, see
 [CONTRIBUTING.md](./CONTRIBUTING.md#security-issue-notifications).
 
-> **Security notice — CVE-2026-65141 (Isaac Lab ≤ 2.3.2).** The simulator image is built on
-> `nvcr.io/nvidia/isaac-lab:2.3.2`, pinned by the upstream workshop's Dockerfile. Isaac Lab up to
-> 2.3.2 evaluates lambda strings from configuration with `eval()`
-> ([NVIDIA bulletin 5902](https://github.com/NVIDIA/product-security/blob/main/2026/5902/5902.md),
-> CVSS 7.8, local vector); the fix shipped only in
-> [Isaac Lab 3.0.0](https://github.com/isaac-sim/IsaacLab/releases/tag/v3.0.0), which needs Isaac Sim
-> 6.2 and Python 3.12 and so a port of the workshop. Until that lands, the image build applies the
-> 3.0.0 fix to the installed 2.3.2 file
-> ([`infrastructure/assets/bootstrap/patches/isaaclab_cve_2026_65141.py`](./infrastructure/assets/bootstrap/patches/isaaclab_cve_2026_65141.py));
-> a vulnerability scanner that keys on the image tag will still report it. In this platform the
-> affected function is reached only by the `--task` argument of the env server, which is set by the
-> operator who starts it over SSM; the TCP protocol on `127.0.0.1:7010` carries no code or config
-> strings. Boxes built before this notice: `FORCE=1 sudo simteleop-build-image`. Details in
-> [`docs/security.md`](./docs/security.md#cve-2026-65141-isaac-lab-eval-injection).
+The Isaac Lab 2.3.2 / CVE-2026-65141 exposure was resolved on 2026-11-27 by moving the simulator to
+Isaac Lab 3.0.0, the release that carries NVIDIA's fix — see
+[`docs/security.md`](./docs/security.md#cve-2026-65141-isaac-lab-eval-injection).
 
 ## Usage reporting
 
