@@ -1,9 +1,10 @@
 """One stack: network, bucket, IAM and a GPU instance for the simulated teleoperation platform.
 
 Adapted from the OpenArm data-collection stack (same account patterns, same security posture) with
-one simplification: there is no private container registry. The simulator image is the NVIDIA
-Sim-to-Real SO-101 workshop's own Dockerfile on top of the public ``nvcr.io/nvidia/isaac-lab``
-image, built on the instance at first boot, so nothing has to be seeded before the box is useful.
+one simplification: there is no container registry and no container. The simulator is Isaac Lab 3.0
+in a ``uv`` virtual environment locked by NVIDIA's Isaac Lab Tutorial repository (public GitHub,
+PyPI and NVIDIA's wheel index), built on the instance at first boot, so nothing has to be seeded
+before the box is useful.
 """
 from __future__ import annotations
 
@@ -31,21 +32,19 @@ class SimTeleopPlatformStack(Stack):
         *,
         instance_type: str = "g7e.4xlarge",
         ami_id: Optional[str] = None,
-        # Pinned to the last Deep Learning Base GPU AMI build with the NVIDIA 580 driver (580.159.04).
-        # Builds from 20260717 on ship the 595 driver, on which Isaac Sim 5.1 (the workshop's Isaac Lab
-        # 2.3.2 image) segfaults at startup in the RTX scene renderer -- measured 2026-10-08 on a fresh
-        # g6e.4xlarge with 595.91.07; the same image runs on 580.178.04 / 580.159.04. Override with
-        # -c amiNameFilter='... *' or -c amiId=... once the workshop moves to Isaac Lab 3.0 / Isaac Sim 6.
-        ami_name_filter: str = "Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04) 20260623",
-        root_volume_gb: int = 400,
+        # Latest Deep Learning Base GPU AMI: Isaac Lab 3.0's standalone PhysX/RTX libraries run on the
+        # current NVIDIA driver (CUDA 13), so there is no driver pin any more. -c amiNameFilter='...' or
+        # -c amiId=... selects a specific build if a driver regression ever needs one.
+        ami_name_filter: str = "Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04) *",
+        root_volume_gb: int = 200,
         availability_zone: Optional[str] = None,
         max_azs: int = 3,
         dcv_allowed_cidr: Optional[str] = None,
         operator_principal_arns: Sequence[str] = (),
         allow_account_root_operator: bool = False,
         key_name: Optional[str] = None,
-        workshop_repo: str = "https://github.com/isaac-sim/Sim-to-Real-SO-101-Workshop.git",
-        workshop_commit: str = "ce807d99724cb65671abec01f908a2fcb4a6eab7",
+        tutorial_repo: str = "https://github.com/isaac-sim/IsaacLabTutorial.git",
+        tutorial_commit: str = "917689a8876cfc154ab0216d5f378622ab9d1322",
         agent_model_id: str = "global.openai.gpt-6-astra",
         enable_agent_bedrock: bool = True,
         retain_data_on_destroy: bool = True,
@@ -146,8 +145,8 @@ class SimTeleopPlatformStack(Stack):
             'echo "SIMTELEOP_BUCKET=$SIMTELEOP_BUCKET" > /etc/simteleop.env',
             f'echo "AWS_DEFAULT_REGION={self.region}" >> /etc/simteleop.env',
             f'echo "AWS_REGION={self.region}" >> /etc/simteleop.env',
-            f'echo "SIMTELEOP_WORKSHOP_REPO={workshop_repo}" >> /etc/simteleop.env',
-            f'echo "SIMTELEOP_WORKSHOP_COMMIT={workshop_commit}" >> /etc/simteleop.env',
+            f'echo "SIMTELEOP_TUTORIAL_REPO={tutorial_repo}" >> /etc/simteleop.env',
+            f'echo "SIMTELEOP_TUTORIAL_COMMIT={tutorial_commit}" >> /etc/simteleop.env',
             f'echo "SIMTELEOP_AGENT_MODEL={agent_model_id}" >> /etc/simteleop.env',
             "mkdir -p /opt/simteleop",
             "command -v aws >/dev/null || (apt-get update -y && apt-get install -y awscli)",
@@ -211,4 +210,4 @@ class SimTeleopPlatformStack(Stack):
             ),
             description="MANUAL: allow your current IP to reach DCV (no ingress exists by default)",
         )
-        CfnOutput(self, "BootstrapLog", value="sudo tail -f /var/log/simteleop-bootstrap.log", description="First boot builds the sim image (~30-40 min); watch it here")
+        CfnOutput(self, "BootstrapLog", value="sudo tail -f /var/log/simteleop-bootstrap.log", description="First boot builds the simulator venv (~10 min); watch it here")

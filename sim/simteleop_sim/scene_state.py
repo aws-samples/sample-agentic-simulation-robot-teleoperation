@@ -4,6 +4,10 @@ The agent never sees a tensor. Everything it reasons about — joint angles, the
 each vial and the rack are, whether the jaw is touching a vial — comes through :func:`snapshot`,
 which reads the simulator's own state, not a camera. Cameras are for the agent's eyes; verdicts
 come from here.
+
+This is the only module that touches Isaac Lab objects. Two Isaac Lab 3.0 facts are absorbed here
+and nowhere else: asset data are Warp arrays read through ``.torch``, and quaternions are
+``(x, y, z, w)`` -- the wire protocol and ``simteleop_common.geometry`` stay ``(w, x, y, z)``.
 """
 from __future__ import annotations
 
@@ -19,14 +23,14 @@ from simteleop_common import geometry as geo
 from simteleop_common.protocol import JOINT_NAMES
 
 VIALS = ("vial_1", "vial_2", "vial_3")
-RACK = "rack_left"
+RACK = "rack"
 EE_BODY = "gripper"
-JAW_BODY = "jaw"
+JAW_BODY = "moving_jaw_so101_v1"
 CONTACT_SENSOR = "contact_grasp"
-#: Which gripper-local axis the fingers point along. "-z" is what the camera mount in the workshop's
-#: task config implies (the wrist camera at +y/−z looks along −y−z at the fingertips); the server
-#: prints the measured world direction at start-up so a wrong guess is visible in the log and can be
-#: overridden with SIMTELEOP_TOOL_AXIS.
+#: Which gripper-local axis the fingers point along. "-z" was measured on the workshop asset; the
+#: Isaac Lab 3.0 ``so101`` asset is checked at start-up: the server prints the measured world
+#: direction and the fingertip extents so a wrong guess is visible in the log and can be overridden
+#: with SIMTELEOP_TOOL_AXIS.
 TOOL_AXIS = os.environ.get("SIMTELEOP_TOOL_AXIS", "-z")
 #: Tool centre point (between the fingertips) in the gripper body frame, metres. From the link mesh
 #: extents reported by the `bodies` op on the workshop asset (2026-09-29): the fixed finger reaches
@@ -78,8 +82,26 @@ class Snapshot:
         return asdict(self)
 
 
-def _f(t: torch.Tensor) -> list[float]:
-    return [float(x) for x in t.detach().cpu().flatten().tolist()]
+def _t(x) -> torch.Tensor:
+    """A torch view of an Isaac Lab 3.0 data field (a Warp array with ``.torch``) or a plain tensor."""
+    return x.torch if hasattr(x, "torch") else x
+
+
+def _f(t) -> list[float]:
+    return [float(x) for x in _t(t).detach().cpu().flatten().tolist()]
+
+
+def _wxyz(q) -> torch.Tensor:
+    """Isaac Lab 3.0 ``(x, y, z, w)`` -> the wire's ``(w, x, y, z)``."""
+    q = _t(q)
+    return q[..., [3, 0, 1, 2]]
+
+
+def _stage():
+    """The USD stage of the running simulation (kit-less: no omni.usd)."""
+    import isaaclab.sim as sim_utils
+
+    return sim_utils.SimulationContext.instance().stage
 
 
 class SceneReader:
@@ -101,31 +123,71 @@ class SceneReader:
 
     # ------------------------------------------------------------------ rack slots
     def _read_slots_local(self) -> list[list[float]]:
-        """Slot entry positions in the rack frame, read from the USD like the workshop's reset does."""
+        """Slot entry positions in the rack frame.
+
+        The tutorial's ``RACK_HOLE_CENTERS`` are the four hole centres relative to the rack origin
+        (60 mm pitch); the entry height is the authored rack top. Read from the asset when it can be
+        (the ``top_*`` prims of the workshop rack), else from those constants, and say which.
+        """
         if self.rack is None:
             return []
         try:
-            from isaacsim.core.prims import XFormPrim
+            from pxr import UsdGeom
 
-            view = XFormPrim(prim_paths_expr=f"{self.rack.cfg.prim_path}/Body1/Mesh/top_*".replace("{ENV_REGEX_NS}", "/World/envs/env_.*"))  # regex form is what XFormPrim wants
-            pos, _ = view.get_local_poses()
-            slots = [[float(v) for v in p] for p in pos.cpu().numpy()] if hasattr(pos, "cpu") else [[float(v) for v in p] for p in np.asarray(pos)]
-            # One env only: the view lists slots for env_0 once each.
-            return slots[: max(1, len(slots))]
-        except Exception as exc:  # noqa: BLE001 -- fall back to authored layout, but say so
-            print(f"[scene_state] could not read rack slots from USD ({exc}); using the authored 2x2 layout")
-            return [[0.03, 0.03, geo.RACK_SLOT_ENTRY_Z_M], [0.09, 0.03, geo.RACK_SLOT_ENTRY_Z_M],
-                    [0.03, 0.09, geo.RACK_SLOT_ENTRY_Z_M], [0.09, 0.09, geo.RACK_SLOT_ENTRY_Z_M]]
+            stage = _stage()
+            root = self.rack.cfg.prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0").replace("env_.*", "env_0")
+            prim = stage.GetPrimAtPath(root)
+            tops = [p for p in UsdGeom.Xform(prim).GetPrim().GetAllChildren() if p.GetName().startswith("top_")] if prim.IsValid() else []
+            if not tops:
+                tops = [p for p in stage.Traverse() if str(p.GetPath()).startswith(root + "/") and p.GetName().startswith("top_")]
+            if tops:
+                cache = UsdGeom.XformCache()
+                slots = []
+                for t in tops:
+                    m = cache.ComputeRelativeTransform(t, prim)[0]
+                    tr = m.ExtractTranslation()
+                    slots.append([float(tr[0]), float(tr[1]), float(tr[2])])
+                print(f"[scene_state] rack slots from the asset's top_* prims: {np.round(slots, 3).tolist()}")
+                return slots
+        except Exception as exc:  # noqa: BLE001 -- fall back to the tutorial's constants, but say so
+            print(f"[scene_state] could not read rack slots from the asset ({exc})")
+        try:
+            from isaaclab_tutorial.tasks.place_vial.mdp.geometry import RACK_HOLE_CENTERS
+
+            slots = [[float(x), float(y), geo.RACK_SLOT_ENTRY_Z_M] for x, y, _ in RACK_HOLE_CENTERS]
+        except Exception:  # noqa: BLE001
+            slots = [[0.0, 0.0, geo.RACK_SLOT_ENTRY_Z_M], [0.06, 0.0, geo.RACK_SLOT_ENTRY_Z_M], [0.06, 0.06, geo.RACK_SLOT_ENTRY_Z_M], [0.0, 0.06, geo.RACK_SLOT_ENTRY_Z_M]]
+        print(f"[scene_state] rack slots from the tutorial's hole centres: {slots}")
+        return slots
 
     # ------------------------------------------------------------------ pieces
     def joints(self) -> torch.Tensor:
-        return self.robot.data.joint_pos[0, self.joint_ids]
+        return _t(self.robot.data.joint_pos)[0, self.joint_ids]
+
+    def default_joints(self) -> list[float]:
+        """The asset's initial joint state (the home pose), in wire order."""
+        return _f(_t(self.robot.data.default_joint_pos)[0, self.joint_ids])
+
+    def joint_limits(self) -> tuple[list[float], list[float]]:
+        """The asset's own joint limits (rad), in wire order."""
+        lim = _t(self.robot.data.joint_pos_limits)[0, self.joint_ids]
+        return _f(lim[:, 0]), _f(lim[:, 1])
 
     def ee_pose_w(self) -> tuple[torch.Tensor, torch.Tensor]:
-        return self.robot.data.body_pos_w[0, self.ee_idx], self.robot.data.body_quat_w[0, self.ee_idx]
+        """Gripper link pose: position and (w, x, y, z) quaternion."""
+        return _t(self.robot.data.body_pos_w)[0, self.ee_idx], _wxyz(_t(self.robot.data.body_quat_w)[0, self.ee_idx])
 
     def root_pose_w(self) -> tuple[torch.Tensor, torch.Tensor]:
-        return self.robot.data.root_pos_w[0], self.robot.data.root_quat_w[0]
+        return _t(self.robot.data.root_pos_w)[0], _wxyz(_t(self.robot.data.root_quat_w)[0])
+
+    def jacobian_ee(self) -> torch.Tensor:
+        """Geometric Jacobian of the gripper link, (6, n_joints), from the physics backend."""
+        view = getattr(self.robot, "root_physx_view", None)
+        if view is not None and hasattr(view, "get_jacobians"):
+            jac = view.get_jacobians()
+            # For a fixed-base articulation the Jacobian rows start at the first link after the root.
+            return _t(jac)[0, self.ee_idx - 1, :, :]
+        raise RuntimeError("no Jacobian from this physics backend (root_physx_view missing); run with --physics physx")
 
     def tool_axis_world(self) -> np.ndarray:
         _, q = self.ee_pose_w()
@@ -140,20 +202,20 @@ class SceneReader:
         fm = self.contact.data.force_matrix_w  # (envs, bodies, filters, 3)
         if fm is None:
             return []
-        forces = torch.linalg.norm(fm[0], dim=-1)  # (bodies, filters)
+        forces = torch.linalg.norm(_t(fm)[0], dim=-1)  # (bodies, filters)
         per_filter = forces.max(dim=0).values
         names = list(self.vials.keys())
         return [names[i] for i in range(min(len(names), per_filter.shape[0])) if float(per_filter[i]) > force_threshold_n]
 
     def object_state(self, name: str) -> ObjectState:
         obj = self.vials[name] if name in self.vials else self.rack
-        p = _f(obj.data.root_pos_w[0])
-        q = _f(obj.data.root_quat_w[0])
-        v = float(torch.linalg.norm(obj.data.root_lin_vel_w[0]))
+        p = _f(_t(obj.data.root_pos_w)[0])
+        q = _f(_wxyz(_t(obj.data.root_quat_w)[0]))
+        v = float(torch.linalg.norm(_t(obj.data.root_lin_vel_w)[0]))
         in_rack = seated = False
         centre = geo.vial_centre_world(p, q)
         if self.rack is not None and name in self.vials:
-            rp, rq = _f(self.rack.data.root_pos_w[0]), _f(self.rack.data.root_quat_w[0])
+            rp, rq = _f(_t(self.rack.data.root_pos_w)[0]), _f(_wxyz(_t(self.rack.data.root_quat_w)[0]))
             # Judged on the vial's LOWER END: a vial standing in a hole has its centre 1 cm above the
             # slot entry (the workshop's centre-based test said "not in the rack" for a placed vial).
             in_rack = geo.point_in_rack(geo.vial_bottom_world(centre, q), rp, rq)
@@ -186,7 +248,7 @@ class SceneReader:
                 grasped = v.name
                 break
         if self.rack is not None:
-            rp, rq = _f(self.rack.data.root_pos_w[0]), _f(self.rack.data.root_quat_w[0])
+            rp, rq = _f(_t(self.rack.data.root_pos_w)[0]), _f(_wxyz(_t(self.rack.data.root_quat_w)[0]))
             slots = geo.rack_slots_world(rp, rq, self.slots_local)
             free = [geo.nearest_free_slot([s], [v.centre for v in vials]) is not None for s in slots]
         else:
@@ -217,21 +279,23 @@ class SceneReader:
     def bodies(self) -> dict[str, dict[str, list[float]]]:
         """World pose of every robot link (for measuring frames such as the fingertip offset)."""
         out = {}
+        bp, bq = _t(self.robot.data.body_pos_w), _t(self.robot.data.body_quat_w)
         for i, name in enumerate(self.robot.body_names):
-            out[name] = {"position": _f(self.robot.data.body_pos_w[0, i]), "quaternion": _f(self.robot.data.body_quat_w[0, i])}
+            out[name] = {"position": _f(bp[0, i]), "quaternion": _f(_wxyz(bq[0, i]))}
         p, q = self.ee_pose_w()
         out["_tcp"] = {"position": [float(x) for x in (np.asarray(_f(p)) + geo.quat_rotate(_f(q), TCP_OFFSET_LOCAL))], "quaternion": _f(q)}
-        out["_mesh_extents_local"] = self.link_mesh_extents(("gripper", "jaw"))
+        out["_mesh_extents_local"] = self.link_mesh_extents((EE_BODY, JAW_BODY))
+        lo, hi = self.joint_limits()
+        out["_joint_limits_deg"] = {n: [round(math.degrees(a)), round(math.degrees(b))] for n, a, b in zip(JOINT_NAMES, lo, hi)}
         out["_joints"] = self.joint_frames()
         return out
 
     def joint_frames(self) -> dict[str, dict]:
         """Every USD joint under the robot: bodies, axis token and the joint frame in body0."""
         try:
-            import omni.usd
             from pxr import UsdPhysics
 
-            stage = omni.usd.get_context().get_stage()
+            stage = _stage()
             root = self.robot.cfg.prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0").replace("env_.*", "env_0")
             out = {}
             for prim in stage.Traverse():
@@ -261,10 +325,9 @@ class SceneReader:
         offset from: the tips are at the far end of the gripper/jaw extents along the tool axis.
         """
         try:
-            import omni.usd
             from pxr import Usd, UsdGeom
 
-            stage = omni.usd.get_context().get_stage()
+            stage = _stage()
             # cfg.prim_path is already the regex form (/World/envs/env_.*/Robot); we want env_0.
             root = self.robot.cfg.prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0").replace("env_.*", "env_0")
             cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])

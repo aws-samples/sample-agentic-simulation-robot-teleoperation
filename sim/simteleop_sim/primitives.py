@@ -17,8 +17,16 @@ from simteleop_common import geometry as geo
 from . import motion as mo
 from .scene_state import TOOL_AXIS, SceneReader
 
-# The workshop's initial joint state: arm folded back, jaw slightly closed.
-HOME_RAD = [-0.2736, -0.6109, -0.0745, 1.5148, -1.6034, -0.1465]
+# The asset's initial joint state (arm folded back, jaw slightly closed) is read from the scene at
+# run time -- see ``home_rad`` -- so the home pose follows the robot config, not a copied constant.
+HOME_RAD = [-0.1221, -0.9067, 0.3018, 1.4798, -0.8044, 0.2555]  # tutorial WORKSHOP_INITIAL_JOINT_POSITION, for reference
+
+
+def home_rad(reader: SceneReader) -> list[float]:
+    try:
+        return reader.default_joints()
+    except Exception:  # noqa: BLE001
+        return list(HOME_RAD)
 # A raised, forward-looking pose from which the wrist camera sees the mat; used before a pick.
 READY_RAD = [0.0, -0.3, 0.6, 1.1, 0.0, mo.JAW_OPEN_RAD]
 
@@ -49,7 +57,7 @@ REGRIP_TILT_DEG = float(__import__("os").environ.get("SIMTELEOP_REGRIP_TILT_DEG"
 
 
 def home(reader: SceneReader) -> mo.Motion:
-    r = yield from mo.move_joints(reader, HOME_RAD, duration_s=2.5)
+    r = yield from mo.move_joints(reader, home_rad(reader), duration_s=2.5)
     return {"success": r["reached"], **r}
 
 

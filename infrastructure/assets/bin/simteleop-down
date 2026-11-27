@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
-# Stop the simulator (asks the env server to flush pending episode writes first).
+# Stop the env server (asks it to flush pending episode writes first).
 set -eo pipefail
-python3 -c 'import socket; s=socket.create_connection(("127.0.0.1",7010),timeout=3); s.sendall(b"{\"op\":\"shutdown\",\"id\":1}\n")' 2>/dev/null && sleep 15 || true
-docker rm -f simteleop_sim >/dev/null 2>&1 || true
-echo "simteleop_sim stopped"
+PIDF=/home/ubuntu/simteleop/run/env_server.pid
+if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null; then
+    python3 -c 'import socket; s=socket.create_connection(("127.0.0.1",7010),timeout=3); s.sendall(b"{\"op\":\"shutdown\",\"id\":1}\n")' 2>/dev/null && sleep 15 || true
+    kill "$(cat "$PIDF")" 2>/dev/null || true
+    for _ in $(seq 1 10); do kill -0 "$(cat "$PIDF")" 2>/dev/null || break; sleep 1; done
+    kill -9 "$(cat "$PIDF")" 2>/dev/null || true
+fi
+# Anything the launcher left behind (the renderer forks helpers).
+pkill -u ubuntu -f "[s]imteleop_sim.env_server" 2>/dev/null || true
+rm -f "$PIDF"
+echo "env server stopped"

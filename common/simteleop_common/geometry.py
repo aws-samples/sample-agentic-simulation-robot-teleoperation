@@ -25,7 +25,7 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
-from .protocol import JOINT_NAMES, USD_JOINT_RANGE_DEG
+from .protocol import JAW_JOINT, JOINT_NAMES, USD_JOINT_RANGE_DEG
 
 VIAL_RADIUS_M = 0.017
 VIAL_LENGTH_M = 0.1165
@@ -49,7 +49,7 @@ def rad_to_lerobot(q_rad: Sequence[float]) -> list[float]:
     for name, q in zip(JOINT_NAMES, q_rad):
         lo, hi = USD_JOINT_RANGE_DEG[name]
         n = (math.degrees(q) - lo) / (hi - lo)  # 0..1
-        out.append(n * 100.0 if name == "Jaw" else n * 200.0 - 100.0)
+        out.append(n * 100.0 if name == JAW_JOINT else n * 200.0 - 100.0)
     return out
 
 
@@ -57,7 +57,7 @@ def lerobot_to_rad(v: Sequence[float]) -> list[float]:
     out = []
     for name, x in zip(JOINT_NAMES, v):
         lo, hi = USD_JOINT_RANGE_DEG[name]
-        n = x / 100.0 if name == "Jaw" else (x + 100.0) / 200.0
+        n = x / 100.0 if name == JAW_JOINT else (x + 100.0) / 200.0
         out.append(math.radians(lo + n * (hi - lo)))
     return out
 

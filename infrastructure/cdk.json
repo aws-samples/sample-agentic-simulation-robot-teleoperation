@@ -12,8 +12,8 @@
     "@aws-cdk/core:enablePartitionLiterals": true,
 
     "instanceType": "g7e.4xlarge",
-    "rootVolumeGb": 400,
-    "workshopCommit": "ce807d99724cb65671abec01f908a2fcb4a6eab7",
+    "rootVolumeGb": 200,
+    "tutorialCommit": "917689a8876cfc154ab0216d5f378622ab9d1322",
     "agentModelId": "global.openai.gpt-6-astra",
     "retainDataOnDestroy": "true"
   }

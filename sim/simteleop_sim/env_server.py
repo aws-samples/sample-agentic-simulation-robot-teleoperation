@@ -1,9 +1,9 @@
-"""Env server: runs a workshop task in Isaac Lab and exposes it over a JSON line protocol.
+"""Env server: runs the vials-to-rack task in Isaac Lab 3.0 and exposes it over a JSON line protocol.
 
-Runs INSIDE the workshop sim container with Isaac Lab's Python::
+Runs with the simulator venv's Python (kit-less: no Isaac Sim)::
 
-    python -m simteleop_sim.env_server --task Lerobot-So101-Teleop-Vials-To-Rack --headless \
-        --dataset-root /workspace/datasets/agent_vials --repo-id local/so101_agent_vials
+    python -m simteleop_sim.env_server --physics physx --viz none \
+        --dataset-root ~/simteleop/datasets/agent_vials --repo-id local/so101_agent_vials
 
 Threading model: Isaac Sim must be driven from the main thread, so the socket listener runs in a
 thread and only enqueues requests. The main loop steps the simulator at a fixed rate; between steps
@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import base64
 import io
+import math
 import queue
 import socket
 import threading
@@ -26,9 +27,10 @@ from typing import Any
 
 from simteleop_common import protocol as pr
 
-# --------------------------------------------------------------------------- CLI first (AppLauncher)
+# --------------------------------------------------------------------------- CLI
 parser = argparse.ArgumentParser(description="SO-101 env server for agent teleoperation")
-parser.add_argument("--task", default="Lerobot-So101-Teleop-Vials-To-Rack")
+parser.add_argument("--task", default="SimTeleop-So101-Vials-To-Rack", help="task id reported to the agent (the config is task_cfg.VialsToRackEnvCfg)")
+parser.add_argument("--physics", default="physx", choices=["physx", "newton_mjwarp"], help="physics preset: standalone PhysX (default) or Newton MJWarp")
 parser.add_argument("--port", type=int, default=pr.DEFAULT_PORT)
 parser.add_argument("--host", default=pr.DEFAULT_HOST)
 parser.add_argument("--seed", type=int, default=101)
@@ -36,30 +38,30 @@ parser.add_argument("--dataset-root", default=None, help="record LeRobot episode
 parser.add_argument("--repo-id", default="local/so101_agent_vials_to_rack")
 parser.add_argument("--task-name", default="Pick up the vial and place it in the rack")
 parser.add_argument("--max-episode-minutes", type=float, default=6.0)
-parser.add_argument("--disable_fabric", action="store_true", default=False)
-parser.add_argument("--num_envs", type=int, default=1)
 
-from isaaclab.app import AppLauncher  # noqa: E402
+from isaaclab.app import add_launcher_args, launch_simulation  # noqa: E402
 
-AppLauncher.add_app_launcher_args(parser)
-args = parser.parse_args()
-args.enable_cameras = True
-app_launcher = AppLauncher(args)
-simulation_app = app_launcher.app
+add_launcher_args(parser)  # --device, --viz/--visualizer, --verbose, ...
+args, _unknown = parser.parse_known_args()
+if _unknown:
+    print(f"[env_server] ignoring unknown arguments: {_unknown}", flush=True)
+if getattr(args, "device", None) in (None, ""):
+    args.device = "cuda:0"
 
-# --------------------------------------------------------------------------- everything else
-import gymnasium as gym  # noqa: E402
+import gymnasium as gym  # noqa: E402, F401
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
-import isaaclab_tasks  # noqa: F401, E402
-from isaaclab_tasks.utils import parse_env_cfg  # noqa: E402
-import sim_to_real_so101.tasks  # noqa: F401, E402
-
+from simteleop_common import geometry as geo  # noqa: E402
 from simteleop_sim import motion as mo  # noqa: E402
 from simteleop_sim import primitives as prim  # noqa: E402
 from simteleop_sim.recording import EpisodeRecorder  # noqa: E402
-from simteleop_sim.scene_state import SceneReader  # noqa: E402
+from simteleop_sim.scene_state import VIALS, SceneReader  # noqa: E402
+from simteleop_sim.task_cfg import VIAL_HORIZONTAL_XYZW, VIAL_POSITIONS, make_env_cfg  # noqa: E402
+
+#: Vial placement jitter applied by the ``reset`` op (the env itself has no randomising events).
+VIAL_JITTER_M = 0.03
+VIAL_YAW_JITTER_RAD = math.radians(25.0)
 
 QUICK_OPS = {"ping", "state", "bodies", "frame", "record", "shutdown"}
 MOTION_OPS = {"move_joints", "move_ee", "gripper", "home", "pick_vial", "place_in_rack", "reset"}
@@ -116,12 +118,35 @@ class Server:
             self.recorder.cancel()
         with torch.inference_mode():
             self.obs, _ = self.env.reset(seed=seed)
+            self.place_vials(seed)
         # Targets follow the actual joints after a reset so the first motion starts from reality. Built
         # as a fresh tensor: robot data are inference tensors and the motions update targets in place.
         self.reader.last_targets = torch.tensor(self.reader.joints().detach().cpu().tolist(), dtype=torch.float32, device=self.env.unwrapped.device)
         for _ in range(int(0.5 * mo.STEP_HZ)):
             self.step(self.reader.last_targets)
         return {"seed": seed, "state": self.reader.snapshot(self.step_count).to_json()}
+
+    def place_vials(self, seed: int | None) -> None:
+        """Lay the vials on the mat at their authored spots with a seeded jitter in position and heading.
+
+        The task config has no randomising events (the server owns the episode), so this is where
+        the scene varies between episodes. Poses are written in Isaac Lab 3.0 order: (x, y, z, qx, qy, qz, qw).
+        """
+        rng = np.random.default_rng(seed)
+        device = self.env.unwrapped.device
+        for name, base in zip(VIALS, VIAL_POSITIONS):
+            if name not in self.reader.vials:
+                continue
+            obj = self.reader.vials[name]
+            dx, dy = rng.uniform(-VIAL_JITTER_M, VIAL_JITTER_M, size=2)
+            yaw = rng.uniform(-VIAL_YAW_JITTER_RAD, VIAL_YAW_JITTER_RAD)
+            # Lying vial (+90 deg about Y) turned by yaw about Z; compose in (w, x, y, z), then reorder.
+            q_lying = [VIAL_HORIZONTAL_XYZW[3], *VIAL_HORIZONTAL_XYZW[:3]]
+            q = geo.quat_mul(geo.quat_from_axis_angle([0, 0, 1], yaw), q_lying)
+            pose = torch.tensor([[base[0] + dx, base[1] + dy, base[2], q[1], q[2], q[3], q[0]]], dtype=torch.float32, device=device)
+            pose[:, :3] += self.env.unwrapped.scene.env_origins[:1]
+            obj.write_root_pose_to_sim(pose)
+            obj.write_root_velocity_to_sim(torch.zeros((1, 6), dtype=torch.float32, device=device))
 
     def step(self, targets: torch.Tensor) -> None:
         self.reader.last_targets = targets.detach().clone()
@@ -163,7 +188,9 @@ class Server:
         visual = self.obs.get("visual", {}) if self.obs else {}
         if key not in visual:
             raise KeyError(f"no camera {camera!r}; available: {[k[4:] for k in visual if k.startswith('rgb_')]}")
-        arr = visual[key][0].detach().cpu().numpy()
+        img = visual[key]
+        img = img.torch if hasattr(img, "torch") else img
+        arr = img[0].detach().cpu().numpy()
         if arr.dtype != np.uint8:
             arr = np.clip(arr * 255.0, 0, 255).astype(np.uint8) if arr.max() <= 1.0 else arr.astype(np.uint8)
         buf = io.BytesIO()
@@ -256,7 +283,7 @@ class Server:
         print(f"[env_server] ready: {self.reader.describe_tool_axis()}", flush=True)
         period = 1.0 / mo.STEP_HZ
         last_report = time.time()
-        while simulation_app.is_running() and not self.stop:
+        while not self.stop:
             t = time.time()
             # Drain quick requests; start a motion if one is asked for and none runs.
             try:
@@ -289,20 +316,25 @@ class Server:
 
 
 def main() -> None:
-    env_cfg = parse_env_cfg(args.task, device=args.device, num_envs=1, use_fabric=not args.disable_fabric)
-    env_cfg.seed = args.seed
-    env = gym.make(args.task, cfg=env_cfg)
-    cameras = {}
-    for name in env.unwrapped.scene.keys():
-        if name.startswith("camera_"):
-            cfg = getattr(env.unwrapped.scene.cfg, name)
-            cameras[name[len("camera_"):]] = {"height": cfg.height, "width": cfg.width}
-    print(f"[env_server] cameras: {cameras}", flush=True)
-    recorder = None
-    if args.dataset_root:
-        recorder = EpisodeRecorder(env, cameras, args.repo_id, args.dataset_root, args.task_name, fps=30, max_minutes=args.max_episode_minutes)
-    Server(env, args.task, recorder).run()
-    simulation_app.close()
+    env_cfg = make_env_cfg(args.physics, args.seed, device=args.device)
+    with launch_simulation(env_cfg, args) as physics_cfg:
+        from isaaclab.envs import ManagerBasedRLEnv
+
+        print(f"[env_server] physics: {args.physics} -> {type(physics_cfg).__name__ if physics_cfg is not None else 'default'}", flush=True)
+        env = ManagerBasedRLEnv(env_cfg)
+        try:
+            cameras = {}
+            for name in env.scene.keys():
+                if name.startswith("camera_"):
+                    cfg = getattr(env.scene.cfg, name)
+                    cameras[name[len("camera_"):]] = {"height": cfg.height, "width": cfg.width}
+            print(f"[env_server] cameras: {cameras}", flush=True)
+            recorder = None
+            if args.dataset_root:
+                recorder = EpisodeRecorder(env, cameras, args.repo_id, args.dataset_root, args.task_name, fps=30, max_minutes=args.max_episode_minutes)
+            Server(env, args.task, recorder).run()
+        finally:
+            env.close()
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Wire protocol between the env server (inside the sim container) and the agent (on the host).
+"""Wire protocol between the env server (Isaac Lab's Python) and the agent (its own venv).
 
 One JSON object per line, UTF-8, over a plain TCP socket bound to localhost. Both sides are Python;
 the framing is deliberately trivial so it can be driven from ``nc`` when something goes wrong::
@@ -27,10 +27,13 @@ from typing import Any
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 7010
 
-#: Joint order of the SO-101 articulation in the workshop USD, and of every joint vector on the wire.
-JOINT_NAMES = ["Rotation", "Pitch", "Elbow", "Wrist_Pitch", "Wrist_Roll", "Jaw"]
+#: Joint order of the SO-101 articulation in Isaac Lab 3.0's ``so101`` asset (the names LeRobot uses
+#: for the real arm), and of every joint vector on the wire.
+JOINT_NAMES = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 ARM_JOINT_NAMES = JOINT_NAMES[:5]
-JAW_JOINT = "Jaw"
+JAW_JOINT = "gripper"
+#: Quaternions on the wire are (w, x, y, z), as in every version of this protocol. Isaac Lab 3.0
+#: itself uses (x, y, z, w); the env server converts at its boundary.
 
 #: LeRobot names for the same joints, in the same order (what the recorded dataset uses).
 LEROBOT_NAMES = [
@@ -42,21 +45,23 @@ LEROBOT_NAMES = [
     "gripper.pos",
 ]
 
-#: Joint range in degrees that the workshop maps LeRobot's normalised -100..100 (gripper 0..100)
-#: onto. Copied from ``LeRobotSO101Interface.SO101_USD_MAPPING`` so a dataset recorded by the agent
-#: has exactly the same action/state scaling as one recorded with a leader arm.
+#: Joint range in degrees that LeRobot's normalised -100..100 (gripper 0..100) maps onto, so a
+#: dataset recorded by the agent has the same action/state scaling as one recorded with a leader arm.
+#: The degrees are the SO-101 workshop calibration (``SO101_USD_MAPPING``), re-keyed to the Isaac Lab
+#: 3.0 joint names; the asset's own limits are read at start-up and printed next to these so a
+#: mismatch is visible in the env server log.
 USD_JOINT_RANGE_DEG = {
-    "Rotation": (-110.0, 110.0),
-    "Pitch": (-100.0, 100.0),
-    "Elbow": (-100.0, 90.0),
-    "Wrist_Pitch": (-95.0, 95.0),
-    "Wrist_Roll": (-160.0, 160.0),
-    "Jaw": (-10.0, 100.0),
+    "shoulder_pan": (-110.0, 110.0),
+    "shoulder_lift": (-100.0, 100.0),
+    "elbow_flex": (-100.0, 90.0),
+    "wrist_flex": (-95.0, 95.0),
+    "wrist_roll": (-160.0, 160.0),
+    "gripper": (-10.0, 100.0),
 }
 
 #: Operations the server accepts. Kept as data so the agent's preflight can check the server speaks
 #: the same version.
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 OPS = (
     "ping",
     "state",

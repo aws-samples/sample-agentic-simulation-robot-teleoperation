@@ -26,7 +26,7 @@ from .scene_state import SceneReader
 
 Motion = Generator[torch.Tensor, None, dict[str, Any]]
 
-STEP_HZ = 60.0  # env steps per second: sim dt 1/120 with decimation 2 (workshop config)
+STEP_HZ = 60.0  # env steps per second: sim dt 1/120 with decimation 2 (task_cfg)
 JAW_OPEN_RAD = math.radians(60.0)
 JAW_CLOSED_RAD = math.radians(-8.0)
 
@@ -109,8 +109,6 @@ class IKSolver:
         self.reader = reader
         self.robot = reader.robot
         self.arm_ids = reader.joint_ids[:5]
-        # For a fixed-base articulation the Jacobian rows start at the first link after the root.
-        self.jacobi_idx = reader.ee_idx - 1
         self.rot_weight = rot_weight
         self.damping = damping
 
@@ -120,7 +118,7 @@ class IKSolver:
         ee_p, ee_q = self.reader.ee_pose_w()
         ee_p = ee_p.detach().cpu().numpy().astype(float)
         ee_q = geo.quat_normalize(ee_q.detach().cpu().numpy().astype(float))
-        jac = self.robot.root_physx_view.get_jacobians()[0, self.jacobi_idx, :, :][:, self.arm_ids].detach().cpu().numpy().astype(float)  # (6, 5)
+        jac = self.reader.jacobian_ee()[:, self.arm_ids].detach().cpu().numpy().astype(float)  # (6, 5)
         pos_err = np.asarray(target_pos_w, dtype=float) - ee_p
         # Orientation error as a rotation vector: q_err = q_target * conj(q_now).
         q_err = geo.quat_mul(target_quat_w, [ee_q[0], -ee_q[1], -ee_q[2], -ee_q[3]])
@@ -132,7 +130,7 @@ class IKSolver:
         e = np.concatenate([pos_err, rot_err]) * w
         jw = jac * w[:, None]
         dq = jw.T @ np.linalg.solve(jw @ jw.T + (self.damping ** 2) * np.eye(6), e)
-        q_now = self.robot.data.joint_pos[0, self.arm_ids].detach().cpu().numpy().astype(float)
+        q_now = self.reader.joints()[:5].detach().cpu().numpy().astype(float)
         return q_now + dq
 
 
