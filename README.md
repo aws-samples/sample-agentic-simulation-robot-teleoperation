@@ -38,7 +38,7 @@ from the agent's own report, so the data you collect is labelled by measurement.
 | | |
 |---|---|
 | Robot | SO-101 arm, 5 joints + gripper (6-dim state and action) |
-| Simulator | Isaac Lab 2.3.2 (Isaac Sim 5.x), headless or on a NICE DCV desktop |
+| Simulator | Isaac Lab 2.3.2 (Isaac Sim 5.x) with the CVE-2026-65141 fix backported, headless or on a NICE DCV desktop — see [Security](#security) |
 | Task | three vials on a mat, a four-slot rack: pick a vial, stand it in a free slot (with a domain-randomised variant) |
 | Operator | Strands agent on Amazon Bedrock — GPT-6 Astra by default, any Bedrock model via `--model` |
 | Output | LeRobot v3 dataset: state and action (6), two camera streams (gripper and overview), 30 fps, plus a per-episode manifest with the measured verdict |
@@ -192,6 +192,21 @@ single-user research instance: the environment server is unauthenticated on loca
 and there are no alarms. What to change before sharing the instance or the account is in
 [`docs/security.md`](./docs/security.md). To report a vulnerability, see
 [CONTRIBUTING.md](./CONTRIBUTING.md#security-issue-notifications).
+
+> **Security notice — CVE-2026-65141 (Isaac Lab ≤ 2.3.2).** The simulator image is built on
+> `nvcr.io/nvidia/isaac-lab:2.3.2`, pinned by the upstream workshop's Dockerfile. Isaac Lab up to
+> 2.3.2 evaluates lambda strings from configuration with `eval()`
+> ([NVIDIA bulletin 5902](https://github.com/NVIDIA/product-security/blob/main/2026/5902/5902.md),
+> CVSS 7.8, local vector); the fix shipped only in
+> [Isaac Lab 3.0.0](https://github.com/isaac-sim/IsaacLab/releases/tag/v3.0.0), which needs Isaac Sim
+> 6.2 and Python 3.12 and so a port of the workshop. Until that lands, the image build applies the
+> 3.0.0 fix to the installed 2.3.2 file
+> ([`infrastructure/assets/bootstrap/patches/isaaclab_cve_2026_65141.py`](./infrastructure/assets/bootstrap/patches/isaaclab_cve_2026_65141.py));
+> a vulnerability scanner that keys on the image tag will still report it. In this platform the
+> affected function is reached only by the `--task` argument of the env server, which is set by the
+> operator who starts it over SSM; the TCP protocol on `127.0.0.1:7010` carries no code or config
+> strings. Boxes built before this notice: `FORCE=1 sudo simteleop-build-image`. Details in
+> [`docs/security.md`](./docs/security.md#cve-2026-65141-isaac-lab-eval-injection).
 
 ## Usage reporting
 

@@ -23,10 +23,15 @@ docker build -t simteleop-workshop-base -f /tmp/Dockerfile.simteleop-base .
 # Layer: our packages + Pillow. Installed into Isaac Lab's Python, non-editable, with the same
 # constraints trick the workshop uses so nothing in the base gets upgraded.
 BUILD=$(mktemp -d)
-cp -r "$CODE/common" "$CODE/sim" "$BUILD/"
+cp -r "$CODE/common" "$CODE/sim" "$CODE/bootstrap/patches" "$BUILD/"
 cat > "$BUILD/Dockerfile" <<'DF'
 FROM simteleop-workshop-base
 ENV PYTHON=/workspace/isaaclab/_isaac_sim/python.sh
+# CVE-2026-65141 (NVIDIA bulletin 5902): Isaac Lab <= 2.3.2 eval()s lambda strings from configs.
+# The base image is pinned to 2.3.2 by the workshop; backport the 3.0.0 fix into the installed file.
+# The script is idempotent and self-tests, and fails the build if the base changed under it.
+COPY patches /opt/simteleop/patches
+RUN $PYTHON /opt/simteleop/patches/isaaclab_cve_2026_65141.py
 COPY common /opt/simteleop/common
 COPY sim /opt/simteleop/sim
 # pyarrow is pulled unpinned by the workshop's lerobot install; 26.0.0 (2026-10) requires NumPy 2 while

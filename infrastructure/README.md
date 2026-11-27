@@ -44,7 +44,7 @@ platform is ready" (the simulator image build dominates), the first `simteleop-u
 | 30_docker_gpu | Docker + NVIDIA container toolkit, GPU passthrough test | 1 min |
 | 40_operator_commands | `simteleop-*` on PATH | — |
 | 50_workshop_checkout | clone the workshop at the pinned commit | 1 min (300 MB) |
-| 60_sim_image | `docker build` the workshop's sim image + our layer (public NGC base) | 30–40 min |
+| 60_sim_image | `docker build` the workshop's sim image + our layer (public NGC base), applying the CVE-2026-65141 backport (`bootstrap/patches/`) | 30–40 min |
 | 70_agent_venv | Strands + boto3 + our agent package in `/home/ubuntu/simteleop/agent-venv` | 1 min |
 
 Re-run after fixing a step: `sudo bash /opt/simteleop/code/bootstrap/00_bootstrap.sh`. Rebuild the image:
