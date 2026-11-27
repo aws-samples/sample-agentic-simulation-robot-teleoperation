@@ -153,8 +153,9 @@ class SceneReader:
                 for t in tops:
                     m = cache.ComputeRelativeTransform(t, prim)[0]
                     tr = m.ExtractTranslation()
-                    slots.append([float(tr[0]), float(tr[1]), float(tr[2])])
-                print(f"[scene_state] rack slots from the asset's top_* prims: {np.round(slots, 3).tolist()}")
+                    # x, y from the marker; z is the rim (the markers float 2.7 cm above it).
+                    slots.append([float(tr[0]), float(tr[1]), geo.RACK_SLOT_ENTRY_Z_M])
+                print(f"[scene_state] rack slots from the asset's top_* prims (entry z = rim {geo.RACK_SLOT_ENTRY_Z_M}): {np.round(slots, 3).tolist()}")
                 return slots
         except Exception as exc:  # noqa: BLE001 -- fall back to the tutorial's constants, but say so
             print(f"[scene_state] could not read rack slots from the asset ({exc})")

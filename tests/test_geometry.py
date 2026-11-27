@@ -28,10 +28,11 @@ def test_quaternion_helpers_consistent():
 
 
 def test_vertical_is_strict_and_seated_needs_depth():
-    # 10 deg off vertical stands; 20 deg does not (the workshop accepted up to 45 deg).
+    # 10 deg off vertical stands; 35 deg does not (the tutorial's rack accepts up to 26 deg, the workshop 45).
     q10 = g.quat_from_axis_angle([1, 0, 0], math.radians(10))
     q20 = g.quat_from_axis_angle([1, 0, 0], math.radians(20))
-    assert g.vial_is_vertical(q10) and not g.vial_is_vertical(q20)
+    q35 = g.quat_from_axis_angle([1, 0, 0], math.radians(35))
+    assert g.vial_is_vertical(q10) and not g.vial_is_vertical(q35)
     assert np.isclose(g.vial_tilt_deg(q20), 20)
     # Rack at the origin, unrotated. Standing on the hole floor (bottom 10 cm below the entry): seated.
     rack_p, rack_q = [0, 0, 0], [1, 0, 0, 0]
@@ -62,7 +63,7 @@ def test_vial_lying_and_vertical():
 
 def test_rack_slots_and_membership():
     p_rack, q_rack = [0.18, 0.08, 0.06], g.quat_from_axis_angle([0, 0, 1], 0.3)
-    slots_local = [[0.03, 0.03, 0.1], [0.09, 0.09, 0.1]]
+    slots_local = [[0.03, 0.03, g.RACK_SLOT_ENTRY_Z_M], [0.09, 0.09, g.RACK_SLOT_ENTRY_Z_M]]
     slots = g.rack_slots_world(p_rack, q_rack, slots_local)
     assert len(slots) == 2
     # A slot entry itself is at z_max: inside; 2 cm above is outside.
