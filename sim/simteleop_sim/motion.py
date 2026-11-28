@@ -29,6 +29,10 @@ Motion = Generator[torch.Tensor, None, dict[str, Any]]
 STEP_HZ = 60.0  # env steps per second: sim dt 1/120 with decimation 2 (task_cfg)
 JAW_OPEN_RAD = math.radians(60.0)
 JAW_CLOSED_RAD = math.radians(-8.0)
+#: Squeeze past the stall when closing on an object. 4 deg was tuned on the workshop asset (soft wrist
+#: joints, stiffness 7-12); this asset's wrist is 43-55 Nm/rad and Newton's contacts are soft, so a
+#: firmer pinch holds the vial through the lift (SIMTELEOP_SQUEEZE_DEG to tune).
+SQUEEZE_DEG = float(__import__("os").environ.get("SIMTELEOP_SQUEEZE_DEG", "8"))
 #: How far a commanded joint target may lead the measured joint during an IK move (see move_ee).
 MAX_TARGET_LEAD_RAD = math.radians(20.0)
 
@@ -85,7 +89,7 @@ def gripper(reader: SceneReader, opening_rad: float, duration_s: float = 0.8, se
         # closed target. The jaw actuator's full squeeze reacts through the soft wrist joints
         # (Wrist_Roll stiffness 7, Wrist_Pitch 12) and deflects the tool; measured 2026-09-29: the
         # lift after a hard squeeze folded the arm (27 deg orientation error, 4 cm position error).
-        targets[5] = final - math.radians(4.0)
+        targets[5] = final - math.radians(SQUEEZE_DEG)
         for _ in range(int(0.2 * STEP_HZ)):
             yield targets.clone()
     return {

@@ -60,8 +60,8 @@ from simteleop_sim.scene_state import VIALS, SceneReader  # noqa: E402
 from simteleop_sim.task_cfg import VIAL_HORIZONTAL_XYZW, VIAL_POSITIONS, make_env_cfg  # noqa: E402
 
 #: Vial placement jitter applied by the ``reset`` op (the env itself has no randomising events).
-VIAL_JITTER_M = 0.02
-VIAL_YAW_JITTER_RAD = math.radians(25.0)
+VIAL_JITTER_M = 0.015
+VIAL_YAW_JITTER_RAD = math.radians(12.0)  # rows 8 cm apart: a vial end swings 1.2 cm at 12 deg, so two vials (3.5 cm wide) cannot overlap at spawn (at 25 deg they did and one was ejected 20 cm; 2026-11-28)
 
 QUICK_OPS = {"ping", "state", "bodies", "frame", "record", "shutdown"}
 MOTION_OPS = {"move_joints", "move_ee", "gripper", "home", "pick_vial", "place_in_rack", "reset"}

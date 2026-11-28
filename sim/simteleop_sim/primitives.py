@@ -103,7 +103,9 @@ def pick_vial(reader: SceneReader, ik: mo.IKSolver, vial: str, hover_m: float = 
     v1 = reader.object_state(vial)  # re-read: the approach may have nudged it
     grasp_p, grasp_q = geo.top_down_grasp_pose(v1.position, v1.quaternion, depth, TOOL_AXIS, tilt_deg=tilt, along_m=along)
     log["descend"] = yield from mo.move_ee(reader, ik, grasp_p, grasp_q, timeout_s=4.0, pos_tol_m=0.004)
+    log["fingertips_before_close"] = reader.fingertips_rel_vial(vial)
     log["close"] = yield from mo.gripper(reader, mo.JAW_CLOSED_RAD, duration_s=1.0, settle_s=0.6)
+    log["fingertips_after_close"] = reader.fingertips_rel_vial(vial)
     if vial not in log["close"]["contact_vials"]:
         # Nothing between the fingers: open again so a retry starts clean.
         yield from mo.gripper(reader, mo.JAW_OPEN_RAD)

@@ -355,6 +355,35 @@ class SceneReader:
         except Exception as exc:  # noqa: BLE001
             return {"error": f"{type(exc).__name__}: {exc}"}
 
+    #: Fingertip points in their link frames, from the tutorial's measured SO-101 asset
+    #: (``FIXED_FINGERTIP_OFFSET`` in the gripper link, ``MOVING_FINGERTIP_OFFSET`` in the moving jaw).
+    FIXED_TIP_LOCAL = np.array([-0.01289, -0.00022, -0.0986])
+    JAW_TIP_LOCAL = np.array([-0.0068, -0.0766, 0.0189])
+
+    def fingertips_rel_vial(self, vial: str) -> dict[str, Any]:
+        """Where the two fingertips are relative to a vial: along its axis and perpendicular (metres).
+
+        The diagnostic for a jaw that closed beside the vial: a large perpendicular distance of the
+        midpoint says the pinch point missed; a large along-axis distance says it slid off the end.
+        """
+        bp, bq = _t(self.robot.data.body_pos_w), _t(self.robot.data.body_quat_w)
+        g_p, g_q = _f(bp[0, self.ee_idx]), _f(_wxyz(bq[0, self.ee_idx]))
+        j_idx = self.robot.body_names.index(JAW_BODY)
+        j_p, j_q = _f(bp[0, j_idx]), _f(_wxyz(bq[0, j_idx]))
+        fixed = np.asarray(g_p) + geo.quat_rotate(g_q, self.FIXED_TIP_LOCAL)
+        jaw = np.asarray(j_p) + geo.quat_rotate(j_q, self.JAW_TIP_LOCAL)
+        v = self.object_state(vial)
+        c, a = np.asarray(v.centre), np.asarray(v.axis_world)
+
+        def rel(pt):
+            d = pt - c
+            along = float(d @ a)
+            perp = d - along * a
+            return {"along_m": round(along, 3), "perp_m": round(float(np.linalg.norm(perp)), 3), "perp": [round(float(x), 3) for x in perp]}
+
+        mid = (fixed + jaw) / 2
+        return {"fixed_tip": rel(fixed), "jaw_tip": rel(jaw), "midpoint": rel(mid), "tip_gap_m": round(float(np.linalg.norm(fixed - jaw)), 3), "vial_centre": [round(float(x), 3) for x in c]}
+
     def tcp_pose_w(self) -> tuple[np.ndarray, np.ndarray]:
         p, q = self.ee_pose_w()
         q = np.asarray(_f(q))
