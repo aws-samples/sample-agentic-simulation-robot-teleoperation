@@ -127,6 +127,25 @@ class SceneReader:
         self.slots_local = self._read_slots_local()
         self.last_targets = torch.zeros(len(JOINT_NAMES), device=self.env.device)
         self.recording_status: dict[str, Any] = {"active": False, "frames": 0, "episodes_saved": 0}
+        self._kin = None
+
+    @property
+    def kin(self):
+        """Forward/global inverse kinematics from the asset's joint frames (built on first use)."""
+        if self._kin is None:
+            from .kinematics import Kinematics
+
+            frames = self.joint_frames()
+            if "error" in frames:
+                raise RuntimeError(f"cannot read joint frames for kinematics: {frames['error']}")
+            bp, bq = self.root_pose_w()
+            lo, hi = self.joint_limits()
+            margin = math.radians(2.0)
+            self._kin = Kinematics(frames, _f(bp), _f(bq), [x + margin for x in lo], [x - margin for x in hi])
+            p_fk, _ = self._kin.fk(_f(self.joints())[:5])
+            p_sim, _ = self.ee_pose_w()
+            print(f"[scene_state] kinematics from USD joint frames: fk vs sim {np.linalg.norm(p_fk - np.asarray(_f(p_sim))) * 1000:.2f} mm", flush=True)
+        return self._kin
 
     # ------------------------------------------------------------------ rack slots
     def _read_slots_local(self) -> list[list[float]]:
@@ -317,11 +336,13 @@ class SceneReader:
                 q0 = j.GetLocalRot0Attr().Get()
                 p0 = j.GetLocalPos0Attr().Get()
                 q1 = j.GetLocalRot1Attr().Get()
+                p1 = j.GetLocalPos1Attr().Get()
                 out[prim.GetName()] = {
                     "type": prim.GetTypeName(), "body0": b0[-1].split("/")[-1] if b0 else None, "body1": b1[-1].split("/")[-1] if b1 else None,
                     "axis": str(axis), "localPos0": [float(x) for x in p0] if p0 is not None else None,
                     "localRot0_wxyz": [float(q0.GetReal()), *[float(x) for x in q0.GetImaginary()]] if q0 is not None else None,
                     "localRot1_wxyz": [float(q1.GetReal()), *[float(x) for x in q1.GetImaginary()]] if q1 is not None else None,
+                    "localPos1": [float(x) for x in p1] if p1 is not None else None,
                 }
             return out
         except Exception as exc:  # noqa: BLE001

@@ -32,7 +32,7 @@ JAW_CLOSED_RAD = math.radians(-8.0)
 #: Squeeze past the stall when closing on an object. 4 deg was tuned on the workshop asset (soft wrist
 #: joints, stiffness 7-12); this asset's wrist is 43-55 Nm/rad and Newton's contacts are soft, so a
 #: firmer pinch holds the vial through the lift (SIMTELEOP_SQUEEZE_DEG to tune).
-SQUEEZE_DEG = float(__import__("os").environ.get("SIMTELEOP_SQUEEZE_DEG", "8"))
+SQUEEZE_DEG = float(__import__("os").environ.get("SIMTELEOP_SQUEEZE_DEG", "12"))
 #: How far a commanded joint target may lead the measured joint during an IK move (see move_ee).
 MAX_TARGET_LEAD_RAD = math.radians(20.0)
 
@@ -280,3 +280,48 @@ def chain(*motions: Motion) -> Motion:
         r = yield from m
         results.append(r)
     return {"steps": results}
+
+
+def move_ee_planned(
+    reader: SceneReader,
+    ik: IKSolver,
+    target_pos_w,
+    target_quat_w,
+    duration_s: float = 2.0,
+    max_pos_err_m: float = 0.02,
+    max_rot_err_deg: float = 15.0,
+    settle_timeout_s: float = 2.0,
+    pos_tol_m: float = 0.006,
+    axis_tol_deg: float = 8.0,
+    path_speed_mps: float = 0.12,
+) -> Motion:
+    """Solve the whole pose first, go there in joint space, then let the servo take out the residual.
+
+    The global solve (``SceneReader.kin``) tries the elbow-up seeds, enforces joint limits and reports
+    the pose residual BEFORE anything moves: an unreachable pose is refused here with its error, instead
+    of after 5 s of servoing. It also fixes the branch and the roll about the tool axis, which the local
+    servo on this asset got wrong for the right-hand vials (jaw closed beside the vial, 2026-11-28).
+    The caller specifies the fingertip (TCP) pose like ``move_ee``.
+    """
+    from .kinematics import branch_seeds
+    from .scene_state import TCP_OFFSET_LOCAL
+
+    tcp_target_w = np.asarray(target_pos_w, dtype=float)
+    target_quat_w = geo.quat_normalize(target_quat_w)
+    link_p = tcp_target_w - geo.quat_rotate(target_quat_w, TCP_OFFSET_LOCAL)
+    q_now = reader.joints().detach().cpu().numpy().astype(float)
+    sol = reader.kin.solve(link_p, target_quat_w, q_now, seeds=branch_seeds(link_p, q_now))
+    plan = {
+        "planned": True,
+        "plan_position_error_m": sol["position_error_m"],
+        "plan_orientation_error_deg": sol["orientation_error_deg"],
+        "plan_joints_deg": [round(math.degrees(float(x))) for x in sol["q"]],
+    }
+    if sol["position_error_m"] > max_pos_err_m or sol["orientation_error_deg"] > max_rot_err_deg:
+        tcp_p, _ = reader.tcp_pose_w()
+        return {**plan, "converged": False, "reachable": False, "position_error_m": float(np.linalg.norm(tcp_p - tcp_target_w)), "axis_error_deg": None, "orientation_error_deg": None, "joints_deg": [round(math.degrees(float(x))) for x in q_now], "tcp_position": [float(x) for x in tcp_p], "steps": 0}
+    q_goal = reader.last_targets.detach().cpu().numpy().copy()
+    q_goal[:5] = sol["q"]
+    log_joint = yield from move_joints(reader, q_goal, duration_s=duration_s, settle_s=0.2)
+    res = yield from move_ee(reader, ik, tcp_target_w, target_quat_w, timeout_s=settle_timeout_s, pos_tol_m=pos_tol_m, axis_tol_deg=axis_tol_deg, path_speed_mps=path_speed_mps)
+    return {**plan, "reachable": True, "joint_move": {k: log_joint.get(k) for k in ("reached", "max_arm_error_rad")}, **res}

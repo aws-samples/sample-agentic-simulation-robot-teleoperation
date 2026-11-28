@@ -92,8 +92,22 @@ class RemoteError(Exception):
         self.message = message
 
 
+def _finite(o: Any) -> Any:
+    """NaN/inf -> None, recursively: a non-finite residual in a verdict must not kill the server."""
+    if isinstance(o, float):
+        return o if o == o and o not in (float("inf"), float("-inf")) else None
+    if isinstance(o, dict):
+        return {k: _finite(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_finite(v) for v in o]
+    return o
+
+
 def encode(obj: dict[str, Any]) -> bytes:
-    return (json.dumps(obj, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+    try:
+        return (json.dumps(obj, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+    except ValueError:
+        return (json.dumps(_finite(obj), separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
 
 
 def decode(line: bytes) -> dict[str, Any]:

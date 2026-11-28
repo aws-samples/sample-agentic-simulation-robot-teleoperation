@@ -55,7 +55,7 @@ VIALS = ("vial_1", "vial_2", "vial_3")
 #: Lying vials, caps towards +x, spawned 8 mm above their rest height of 0.052 like the tutorial does
 #: (authored inside the mat at 0.045 they were ejected at reset and kept bouncing; 2026-11-28). The
 #: ``reset`` op adds +-2 cm and +-25 deg.
-VIAL_POSITIONS = ((0.18, -0.08, 0.06), (0.21, 0.0, 0.06), (0.17, -0.16, 0.06))
+VIAL_POSITIONS = ((0.18, -0.08, 0.06), (0.17, 0.0, 0.06), (0.17, -0.16, 0.06))
 #: Horizontal vial: +90 degrees about world Y, in Isaac Lab 3.0's (x, y, z, w) order.
 VIAL_HORIZONTAL_XYZW = (0.0, 0.7071068, 0.0, 0.7071068)
 CAMERA_WIDTH, CAMERA_HEIGHT = 640, 480
@@ -216,6 +216,8 @@ def make_env_cfg(physics: str, seed: int, device: str = "cuda:0") -> VialsToRack
     cfg.sim.device = device
     if physics != "newton_mjwarp":
         _drop_newton_contact_model()
+    else:
+        register_finger_friction()
     return cfg
 
 
@@ -232,3 +234,32 @@ def _drop_newton_contact_model() -> None:
         if entry[3] == "so101_workshop_contact_model":
             PhysicsManager.deregister_callback(cid)
             print("[task_cfg] Newton contact model callback removed (PhysX backend)", flush=True)
+
+
+#: Coulomb friction for the finger and vial shapes on Newton (the tutorial's contact model sets 0.7
+#: everywhere). 3.0 on the jaw and vial shapes: 6-seed batch picked 4/6 against 3/6 at 0.7 and 1.5
+#: (2026-11-28). SIMTELEOP_FINGER_MU overrides; 0 leaves the tutorial value.
+FINGER_MU = float(__import__("os").environ.get("SIMTELEOP_FINGER_MU", "3.0"))
+
+
+def _raise_finger_friction(_event) -> None:
+    """MODEL_INIT callback (after the tutorial's) that sets a higher friction on the jaw and vial shapes."""
+    import isaaclab.sim as sim_utils
+    from isaaclab_newton.physics.newton_manager_cfg import NewtonBuilderCfg
+
+    sim = sim_utils.SimulationContext.instance()
+    builder = sim.get_or_create_backend(NewtonBuilderCfg(physics_cfg=sim.cfg.physics))
+    n = 0
+    for index, label in enumerate(builder.shape_label):
+        if any(k in label for k in ("/Robot/gripper", "/Robot/moving_jaw", "/Vial")):
+            builder.shape_material_mu[index] = FINGER_MU
+            n += 1
+    print(f"[task_cfg] finger/vial friction set to {FINGER_MU} on {n} shapes", flush=True)
+
+
+def register_finger_friction() -> None:
+    if FINGER_MU <= 0:
+        return
+    from isaaclab.physics import PhysicsEvent, PhysicsManager
+
+    PhysicsManager.register_callback(_raise_finger_friction, PhysicsEvent.MODEL_INIT, order=100, name="simteleop_finger_friction")

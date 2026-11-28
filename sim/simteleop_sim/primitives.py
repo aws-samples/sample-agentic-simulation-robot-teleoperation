@@ -33,7 +33,7 @@ READY_RAD = [0.0, -0.3, 0.6, 1.1, 0.0, mo.JAW_OPEN_RAD]
 HOVER_M = 0.08
 #: Approach tilted from vertical towards the robot base: a pure top-down pose at the far vials needs
 #: the wrist at its limit (measured 2026-09-29: 5.7 cm short at x=0.31 with Wrist_Pitch at 94 deg).
-GRASP_TILT_DEG = float(__import__("os").environ.get("SIMTELEOP_GRASP_TILT_DEG", "35"))  # 15/30 deg fell 4-5 cm short at z=0.05; 45 reached
+GRASP_TILT_DEG = float(__import__("os").environ.get("SIMTELEOP_GRASP_TILT_DEG", "15"))  # 35 on the workshop asset (15/30 fell short there); 15 reaches on the Isaac Lab 3.0 asset with the vials at x 0.17-0.21 and needs less reorientation at the rack
 #: TCP height above the vial centre at the grasp. The fixed finger reaches 1.4 cm past the TCP, so
 #: at 0 the finger is in the mat (measured: descend stalls at TCP z=0.049); at +0.015 the fingertip is
 #: at the cylinder centre height.
@@ -45,7 +45,10 @@ MIN_LIFT_FOR_SUCCESS_M = 0.05
 #: Pinch the vial this far from its centre towards the cap (0: at the centre). Measured 2026-10-07:
 #: an off-centre pinch does NOT make the vial swing to vertical -- the jaw's friction holds it at
 #: whatever angle it was grasped (tilt in hand 88-90 deg after the lift, 8/8).
-GRASP_ALONG_M = float(__import__("os").environ.get("SIMTELEOP_GRASP_ALONG_M", "0.0"))
+#: On Newton the jaw's friction does not hold a centre pinch: the vial rotated in the jaw during the
+#: lift and slid out (2026-11-28, 3 of 6 with a 15 deg grasp). Pinching 4 cm towards the cap, as the
+#: tutorial's own policy does, with a 12 deg squeeze lifted 5 of 6; the wider cap stops the slide.
+GRASP_ALONG_M = float(__import__("os").environ.get("SIMTELEOP_GRASP_ALONG_M", "0.04"))
 #: After closing, with the vial still on the mat, the gripper is rotated about the pinch point from
 #: the forward grasp tilt (35 deg, needed for reach) down to this forward tilt. The mat keeps the vial
 #: horizontal while the jaw turns around it (measured 2026-10-07: in-hand offset 31 -> 3 deg), so the
@@ -53,7 +56,7 @@ GRASP_ALONG_M = float(__import__("os").environ.get("SIMTELEOP_GRASP_ALONG_M", "0
 #: a posture the arm holds anywhere over the rack (P+E+W ~ 0; from the 35 deg grasp cap-up needed the
 #: tool up 31 deg and Wrist_Pitch pinned at -95 deg in 5/8 places). Turning further, to a backward
 #: tilt, ran the arm into Wrist_Pitch +95 and the lift stalled; 0-5 deg is the arm's limit at r=0.25.
-REGRIP_TILT_DEG = float(__import__("os").environ.get("SIMTELEOP_REGRIP_TILT_DEG", "12"))
+REGRIP_TILT_DEG = float(__import__("os").environ.get("SIMTELEOP_REGRIP_TILT_DEG", "15"))  # == GRASP_TILT_DEG: the regrip is off on Newton (it lost the vial in 4 of 6 attempts); set lower to turn it on
 #: shoulder_lift, elbow_flex, wrist_flex (rad) of the posture that holds a vial upright over the rack:
 #: the arm bent back, elbow high, tool forward and ~20 deg up. Read off the converged servo solutions
 #: of 2026-11-27 ([-72, 86, -23] deg); the pan and the wrist roll are kept from the carry.
@@ -97,12 +100,19 @@ def pick_vial(reader: SceneReader, ik: mo.IKSolver, vial: str, hover_m: float = 
     # 1. open, 2. hover above the centre, 3. descend, 4. close, 5. lift.
     log["open"] = yield from mo.gripper(reader, mo.JAW_OPEN_RAD)
     hover_p, hover_q = geo.top_down_grasp_pose(v0.position, v0.quaternion, hover_m, TOOL_AXIS, tilt_deg=tilt, along_m=along)
-    log["hover"] = yield from mo.move_ee(reader, ik, hover_p, hover_q, timeout_s=5.0)
-    if log["hover"]["position_error_m"] > 0.04:  # a waypoint; the far vials (x≈0.31) end 2-3 cm short with the wrist at its limit
+    # Planned, not servoed: the global solve fixes the elbow branch and the roll about the tool axis
+    # before the arm moves, and refuses an unreachable hover with its residual (see move_ee_planned).
+    log["hover"] = yield from mo.move_ee_planned(reader, ik, hover_p, hover_q, duration_s=2.0, pos_tol_m=0.01, axis_tol_deg=8.0)
+    if not log["hover"].get("reachable", True):
+        return {"success": False, "reason": "hover pose out of reach (planned residual %.1f cm, %.0f deg)" % (log["hover"]["plan_position_error_m"] * 100, log["hover"]["plan_orientation_error_deg"]), **log}
+    if log["hover"]["position_error_m"] > 0.04:
         return {"success": False, "reason": "could not reach the hover pose", **log}
     v1 = reader.object_state(vial)  # re-read: the approach may have nudged it
     grasp_p, grasp_q = geo.top_down_grasp_pose(v1.position, v1.quaternion, depth, TOOL_AXIS, tilt_deg=tilt, along_m=along)
-    log["descend"] = yield from mo.move_ee(reader, ik, grasp_p, grasp_q, timeout_s=4.0, pos_tol_m=0.004)
+    # Planned as well: the 6.5 cm servo descent ended 2.3 cm short with the TCP 2 cm above the vial
+    # and the jaw closed above it (2026-11-28, 4 of 6). Joint-space to the solved grasp posture (the
+    # servo lead cannot fully beat the servo sag), then a short servo for the last millimetres.
+    log["descend"] = yield from mo.move_ee_planned(reader, ik, grasp_p, grasp_q, duration_s=1.5, settle_timeout_s=2.5, pos_tol_m=0.004, axis_tol_deg=6.0, path_speed_mps=0.06)
     log["fingertips_before_close"] = reader.fingertips_rel_vial(vial)
     log["close"] = yield from mo.gripper(reader, mo.JAW_CLOSED_RAD, duration_s=1.0, settle_s=0.6)
     log["fingertips_after_close"] = reader.fingertips_rel_vial(vial)
@@ -266,30 +276,32 @@ def place_in_rack(reader: SceneReader, ik: mo.IKSolver, slot: int | None = None,
     # (measured 2026-11-27 on Isaac Lab 3.0 / Newton: rise ended 18 cm short, 78 deg off, joints
     # [10, 81, -90, 75]). So: rise and carry with the grasp orientation kept, pan, and only over the
     # slot -- 0.24-0.32 m from the base, where the arm has slack -- turn the vial vertical.
-    tcp_now, grasp_q = reader.tcp_pose_w()
-    grasp_q = np.asarray(grasp_q, dtype=float)
-    rise_p = np.array([tcp_now[0], tcp_now[1], carry_p[2]])
-    log["rise"] = yield from mo.move_ee(reader, ik, rise_p, grasp_q, timeout_s=5.0, pos_tol_m=0.015, axis_tol_deg=15.0)
-    in_hand("rise")
-    # Lateral carry = pan the base to the slot's azimuth (joint space, keeps radius and height), then
-    # an in-plane servo to the slot. A single IK servo across 17 cm folded the arm into a corner.
-    log["pan"] = yield from mo.pan_to_azimuth(reader, slot_w[:2])
-    # Stage the arm in joint space into the posture that holds a vial upright over the rack (tool
-    # forward and ~20 deg up; measured 2026-11-27 from the servo solutions that converged), keeping
-    # the pan and the wrist roll. From here the orientation servo has a short, unambiguous path; from
-    # the carry posture it folded the arm in 1 of 3 attempts.
-    q_stage = reader.last_targets.detach().cpu().numpy().copy()
-    q_stage[1:4] = PRESENT_POSTURE_RAD
-    log["stage"] = yield from mo.move_joints(reader, q_stage, duration_s=2.5, settle_s=0.3)
-    in_hand("stage")
+    # With the cap-side grasp the vial already hangs 35-45 deg from vertical in the jaw, so stand it
+    # up FIRST, in place, right after the lift: the hold orientation is derived from how the vial sits
+    # in the jaw, and the planner solves the whole posture before moving. Carrying a hanging vial
+    # (tilt 37 -> 17 deg during the rise) swung it against the jaw and it fell during the carry
+    # (2026-11-28, 4 of 4). Then carry it upright: a vertical vial is the stablest thing to carry.
+    tcp_now, _ = reader.tcp_pose_w()
+    place_q, log["axis_in_gripper_at_lift"] = _hold_orientation(reader, held, cap_up)
+    up_p = np.array([tcp_now[0], tcp_now[1], carry_p[2]])
+    log["upright_at_lift"] = yield from mo.move_ee_planned(reader, ik, up_p, place_q, duration_s=2.5, max_pos_err_m=0.04, max_rot_err_deg=25.0, settle_timeout_s=3.0, pos_tol_m=0.015, axis_tol_deg=10.0, path_speed_mps=0.06)
+    in_hand("upright_at_lift")
     if held not in reader.contact_vials():
-        return {"success": False, "reason": "vial lost while staging over the rack", **log}
+        return {"success": False, "reason": "vial lost while standing it up after the lift", **log}
+    log["pan"] = yield from mo.pan_to_azimuth(reader, slot_w[:2])
+    _, keep_q = reader.tcp_pose_w()
+    log["carry"] = yield from mo.move_ee_planned(reader, ik, carry_p, np.asarray(keep_q, dtype=float), duration_s=2.5, max_pos_err_m=0.03, max_rot_err_deg=25.0, settle_timeout_s=3.0, pos_tol_m=0.01, axis_tol_deg=15.0, path_speed_mps=0.06)
+    in_hand("carry")
+    if held not in reader.contact_vials():
+        return {"success": False, "reason": "vial lost during the carry", **log}
     # Now stand the vial up over the slot. The hold orientation is derived from how the vial actually
     # sits in the jaw (ground truth), so a vial that slipped during the carry is still turned correctly.
     place_q, log["axis_in_gripper_over_slot"] = _hold_orientation(reader, held, cap_up)
     log["place_tool_axis"] = [round(float(x), 2) for x in geo.quat_rotate(place_q, mo._tool_local_axis())]
-    log["upright"] = yield from mo.move_ee(reader, ik, carry_p, place_q, timeout_s=6.0, pos_tol_m=0.01, axis_tol_deg=8.0, path_speed_mps=0.06)
+    log["upright"] = yield from mo.move_ee_planned(reader, ik, carry_p, place_q, duration_s=2.5, max_pos_err_m=0.03, max_rot_err_deg=20.0, settle_timeout_s=3.0, pos_tol_m=0.01, axis_tol_deg=8.0, path_speed_mps=0.06)
     in_hand("upright")
+    if not log["upright"].get("reachable", True):
+        return {"success": False, "reason": "no posture holds the vial upright over this slot (planned residual %.1f cm, %.0f deg); still held -- try another slot" % (log["upright"]["plan_position_error_m"] * 100, log["upright"]["plan_orientation_error_deg"]), **log}
     v, _ = vial_now()
     log["tilt_before_lower_deg"] = v.tilt_deg
     if v.tilt_deg > 2 * RELEASE_MAX_TILT_DEG:
@@ -335,10 +347,9 @@ def place_in_rack(reader: SceneReader, ik: mo.IKSolver, slot: int | None = None,
     # 2026-10-07: centre 0.098, tilt 2.4 deg). Cap-down (body above the fingertips): 6 cm, because the
     # cap wedges in the hole and the vial stops where it is let go (2.5 cm left it at 9-20 deg).
     yield from descend_vial_to(slot_w[2] - (INSERT_DEPTH_M if cap_up else 0.06), "insert", 0.03, 0.004)
-    # Straighten: the vial is about to stand on its own, so bring its axis as close to vertical as the
-    # arm allows before letting go (released 8-10 deg over it leaned to 27-35 deg; 2026-11-27).
-    place_q, _ = _hold_orientation(reader, held, cap_up)
-    log["straighten"] = yield from mo.move_ee(reader, ik, aim_p, place_q, timeout_s=3.0, pos_tol_m=0.004, axis_tol_deg=2.5, path_speed_mps=0.03)
+    # (A final "straighten" servo here, re-deriving the hold orientation from the vial's measured axis,
+    # was tried on 2026-11-27/28 and removed: with the vial half inserted the fresh orientation
+    # differed from the one carried, the arm moved 5-13 cm and the vial was dropped or tipped.)
     lower_p = aim_p
     in_hand("lower")
     v, off = vial_now()
