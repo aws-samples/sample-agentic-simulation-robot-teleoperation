@@ -243,7 +243,9 @@ class Server:
 
                 approach = req.get("approach", [0.0, 0.0, -1.0])
                 quat = geo.tool_orientation(approach, req["position"], TOOL_AXIS).tolist()
-            return mo.move_ee(r, ik, req["position"], quat, float(req.get("timeout_s", 4.0)), rot_weight=req.get("rot_weight"))
+            if req.get("planned"):
+                return mo.move_ee_planned(r, ik, req["position"], quat, settle_timeout_s=float(req.get("timeout_s", 4.0)), pos_tol_m=float(req.get("pos_tol_m", 0.006)))
+            return mo.move_ee(r, ik, req["position"], quat, float(req.get("timeout_s", 4.0)), pos_tol_m=float(req.get("pos_tol_m", 0.006)), rot_weight=req.get("rot_weight"))
         if op == "gripper":
             opening = {"open": mo.JAW_OPEN_RAD, "close": mo.JAW_CLOSED_RAD}.get(req.get("command"), req.get("opening_rad"))
             if opening is None:

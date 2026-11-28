@@ -29,10 +29,10 @@ Motion = Generator[torch.Tensor, None, dict[str, Any]]
 STEP_HZ = 60.0  # env steps per second: sim dt 1/120 with decimation 2 (task_cfg)
 JAW_OPEN_RAD = math.radians(60.0)
 JAW_CLOSED_RAD = math.radians(-8.0)
-#: Squeeze past the stall when closing on an object. 4 deg was tuned on the workshop asset (soft wrist
-#: joints, stiffness 7-12); this asset's wrist is 43-55 Nm/rad and Newton's contacts are soft, so a
-#: firmer pinch holds the vial through the lift (SIMTELEOP_SQUEEZE_DEG to tune).
-SQUEEZE_DEG = float(__import__("os").environ.get("SIMTELEOP_SQUEEZE_DEG", "12"))
+#: Squeeze past the stall when closing on an object. On Newton the contact yields under a firm
+#: squeeze: at 8-12 deg the jaw kept closing through the vial over 1.5 s (stall -0.5 deg -> -12 deg)
+#: and squeezed it out of the fingers mid-lift (traced 2026-11-28); 4 deg lost 4 of 6, 2 deg held.
+SQUEEZE_DEG = float(__import__("os").environ.get("SIMTELEOP_SQUEEZE_DEG", "2"))
 #: How far a commanded joint target may lead the measured joint during an IK move (see move_ee).
 MAX_TARGET_LEAD_RAD = math.radians(20.0)
 
