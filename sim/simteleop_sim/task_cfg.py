@@ -52,8 +52,10 @@ VIALS = ("vial_1", "vial_2", "vial_3")
 #: ``TABLETOP_VIAL_POSITION`` (0.231, -0.017), on the robot's right (-y) where the rack (x=0.18,
 #: y=0.08) is not. The arm's reach for a tilted top-down grasp ends near x=0.31 (measured on the
 #: workshop asset 2026-09-29 and again here 2026-11-27: a vial at x=0.37 was 16 cm out of reach).
-#: Lying vials, caps towards +x; the ``reset`` op adds +-2 cm and +-25 deg.
-VIAL_POSITIONS = ((0.20, -0.08, 0.045), (0.26, -0.03, 0.045), (0.21, -0.15, 0.045))
+#: Lying vials, caps towards +x, spawned 8 mm above their rest height of 0.052 like the tutorial does
+#: (authored inside the mat at 0.045 they were ejected at reset and kept bouncing; 2026-11-28). The
+#: ``reset`` op adds +-2 cm and +-25 deg.
+VIAL_POSITIONS = ((0.20, -0.08, 0.06), (0.26, -0.03, 0.06), (0.21, -0.15, 0.06))
 #: Horizontal vial: +90 degrees about world Y, in Isaac Lab 3.0's (x, y, z, w) order.
 VIAL_HORIZONTAL_XYZW = (0.0, 0.7071068, 0.0, 0.7071068)
 CAMERA_WIDTH, CAMERA_HEIGHT = 640, 480

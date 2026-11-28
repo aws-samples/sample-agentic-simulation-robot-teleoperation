@@ -317,7 +317,12 @@ class Server:
 
 def main() -> None:
     env_cfg = make_env_cfg(args.physics, args.seed, device=args.device)
-    with launch_simulation(env_cfg, args) as physics_cfg:
+    # The preset above already put the tutorial's TUNED solver config (MJWarp implicitfast, 50
+    # iterations, soft contacts matched to the vial) into env_cfg. ``launch_simulation`` also reads a
+    # ``physics`` key from the launcher args as a backend OVERRIDE and would replace that config with a
+    # stock one -- which made every vial on the mat bounce by +-0.35 mm at 0.05 m/s (2026-11-28). Hide it.
+    launcher_args = {k: v for k, v in vars(args).items() if k != "physics"}
+    with launch_simulation(env_cfg, launcher_args) as physics_cfg:
         from isaaclab.envs import ManagerBasedRLEnv
 
         print(f"[env_server] physics: {args.physics} -> {type(physics_cfg).__name__ if physics_cfg is not None else 'default'}", flush=True)
