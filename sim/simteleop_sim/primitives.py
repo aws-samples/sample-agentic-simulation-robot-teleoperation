@@ -78,7 +78,30 @@ def ready(reader: SceneReader) -> mo.Motion:
     return {"success": r["reached"], **r}
 
 
-def pick_vial(reader: SceneReader, ik: mo.IKSolver, vial: str, hover_m: float = HOVER_M, lift_m: float = LIFT_M, depth_m: float | None = None, tilt_deg: float | None = None, along_m: float | None = None) -> mo.Motion:
+def pick_vial(reader: SceneReader, ik: mo.IKSolver, vial: str, hover_m: float = HOVER_M, lift_m: float = LIFT_M, depth_m: float | None = None, tilt_deg: float | None = None, along_m: float | None = None, retries: int = 1) -> mo.Motion:
+    """Pick with one automatic retry when the vial slips out during the lift.
+
+    On Newton the lift loses the vial in about a third of otherwise identical attempts (traced
+    2026-11-28: the pinch at the cap shoulder slides off as the arm accelerates); the vial lands back
+    on the mat unharmed, so a second attempt costs 10 s and recovers most of them.
+    """
+    attempts = []
+    res: dict[str, Any] = {}
+    for attempt in range(retries + 1):
+        res = yield from _pick_vial_once(reader, ik, vial, hover_m, lift_m, depth_m, tilt_deg, along_m)
+        attempts.append({k: res.get(k) for k in ("success", "reason", "rose_m")})
+        reason = res.get("reason") or ""
+        lost_in_lift = (not res.get("success")) and ("during the lift" in reason or "slipped" in reason)
+        if res.get("success") or not lost_in_lift or attempt == retries:
+            break
+        # Let go cleanly before the next try.
+        yield from mo.gripper(reader, mo.JAW_OPEN_RAD)
+        yield from mo.hold(reader, int(0.5 * mo.STEP_HZ))
+    res["attempts"] = attempts
+    return res
+
+
+def _pick_vial_once(reader: SceneReader, ik: mo.IKSolver, vial: str, hover_m: float, lift_m: float, depth_m: float | None, tilt_deg: float | None, along_m: float | None) -> mo.Motion:
     """Top-down grasp of a lying vial ``along_m`` towards the cap from its centre, then lift and let
     it settle in the jaw.
 
