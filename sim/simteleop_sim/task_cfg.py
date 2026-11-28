@@ -59,6 +59,8 @@ VIAL_POSITIONS = ((0.18, -0.08, 0.06), (0.17, 0.0, 0.06), (0.17, -0.16, 0.06))
 #: Horizontal vial: +90 degrees about world Y, in Isaac Lab 3.0's (x, y, z, w) order.
 VIAL_HORIZONTAL_XYZW = (0.0, 0.7071068, 0.0, 0.7071068)
 CAMERA_WIDTH, CAMERA_HEIGHT = 640, 480
+#: The real workshop vial (the tutorial's nominal value; its sim2real preset varies 0.012-0.030).
+VIAL_MASS_KG = 0.020
 #: The real SO-101 workshop wrist camera, as mounted on the tutorial's gripper link.
 WRIST_CAMERA_PRIM = "{ENV_REGEX_NS}/Robot/gripper/wowrobo_2MP_camera/pinhole"
 
@@ -179,8 +181,16 @@ class ObservationsCfg:
 
 @configclass
 class EventsCfg:
-    """Only the standard reset to the authored scene state; the server's ``reset`` op then places the vials."""
+    """Vial mass at startup, the standard reset to the authored scene; the server's ``reset`` op places the vials.
 
+    The mass events are the tutorial's own: "Newton cannot reliably infer mass from the detailed
+    mesh" -- without them the vial weighs 0.083 kg (measured 2026-11-28) instead of the real 0.020 kg,
+    four times what the SO-101's 3.35 Nm servos were tuned for, and it slipped in the lift.
+    """
+
+    vial_1_mass = EventTerm(func=mdp.randomize_rigid_body_mass, mode="startup", params={"asset_cfg": SceneEntityCfg("vial_1"), "mass_distribution_params": (VIAL_MASS_KG, VIAL_MASS_KG), "operation": "abs"})
+    vial_2_mass = EventTerm(func=mdp.randomize_rigid_body_mass, mode="startup", params={"asset_cfg": SceneEntityCfg("vial_2"), "mass_distribution_params": (VIAL_MASS_KG, VIAL_MASS_KG), "operation": "abs"})
+    vial_3_mass = EventTerm(func=mdp.randomize_rigid_body_mass, mode="startup", params={"asset_cfg": SceneEntityCfg("vial_3"), "mass_distribution_params": (VIAL_MASS_KG, VIAL_MASS_KG), "operation": "abs"})
     reset_scene = EventTerm(func=mdp.reset_scene_to_default, mode="reset")
 
 

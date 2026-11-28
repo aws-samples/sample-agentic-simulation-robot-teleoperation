@@ -161,6 +161,37 @@ episode was cut off by an operator shutdown, not by the agent.
    drops even 1 cm slides and leans on a rail. Fix: insert until the bottom sits on the plate
    (`INSERT_DEPTH_M` 0.0585) and open the jaw over 2 s. Final tilts are now 7–24°.
 
+### The vial asset (checked 2026-11-28 evening)
+
+Ozan suspected the vial asset. Findings:
+
+| Check | Result |
+|---|---|
+| Collision shapes Newton builds | 3 (`bottom_collider` sphere r 14.5 mm, `body_collider` cylinder r 14.5 × 88 mm, `cap_collider` cylinder r 17.7 × 13 mm), identical to the tutorial's own scene |
+| The 4 extra mesh shapes seen in our build | render-only shapes for the two cameras (`shape_flags` 0/1, no `COLLIDE_SHAPES` bit); not touched by the gripper |
+| USD composition | identical to the tutorial's (same `vial.usda` over `vial_opaque.usda`, mesh `collider` disabled) |
+| **Mass** | **0.083 kg in our scene, 0.020 kg in the tutorial's.** Newton derives it from the detailed mesh; the tutorial overrides it with a startup `randomize_rigid_body_mass` event that we had dropped with the rest of the RL events |
+
+So the collision geometry is right; the mass was 4× the real vial. Fixed: `EventsCfg` in
+`task_cfg.py` sets 0.020 kg on all three vials at startup (`VIAL_MASS_KG`), verified at runtime.
+
+Consequence: every grasp constant (friction 3.0, squeeze 2°, offset 0.04, regrip off) was tuned on
+the 83 g vial and does not carry over. First 18-episode batch at 20 g: 6/18 picked, 6/18 placed
+(every pick that held was placed; the vial behaves far better once held). Six-seed sweeps at 20 g,
+regrip off:
+
+| squeeze | friction | offset | picked | placed |
+|---|---|---|---|---|
+| 2° | 3.0 | 0.04 | 2/6 | 2/6 |
+| 4° | 3.0 | 0.04 | 1/6 | 1/6 |
+| 1° | 3.0 | 0.03 | 3/6 | 2/6 |
+| 2° | 3.0 | 0.02 | 2/6 | 1/6 |
+| 2° | 1.0 | 0.04 | 4/6 | 0/6 (lost standing up) |
+| 6° | 1.0 | 0.04 | 4/6 | 1/6 |
+
+The retune for the light vial is the next job; the 11/18 and 7/10 figures above were measured with
+the wrong mass and should be read as such.
+
 ### Constants that matter (all overridable by environment variable through `simteleop-up`)
 
 | Constant | Value | Env var |
