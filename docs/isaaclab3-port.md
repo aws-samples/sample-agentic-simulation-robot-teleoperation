@@ -117,43 +117,75 @@ server, and Bedrock `global.openai.gpt-6-astra` answering from `ap-northeast-2`)
 
 ## Manipulation status
 
-Measured with the scripted primitives on Newton, 2026-11-27.
+Two tuning days on Newton. Each row is one 18-episode scripted batch (six seeds × three vials,
+`pick_vial` then `place_in_rack`, success = vial seated and ≤ 26° from vertical after the retreat).
 
-**`pick_vial`** works most of the time for the two near vials, `vial_1` (x ≈ 0.20) and `vial_2`
-(x ≈ 0.26). `vial_3` (x 0.21, y −0.15, about 30° of pan) fails in two ways: *"jaw closed without
-touching the vial"* when the IK lands in the elbow-down branch (`shoulder_lift` +54…81°,
-`elbow_flex` −75…−91°), and *"lost the vial while turning the jaw around it"* in the regrip. Over
-12 scripted episodes, 6 picks succeeded.
+| Date | State | Picked | Placed |
+|---|---|---|---|
+| 11-27 | first live run | 6/12 | 2/12 |
+| 11-28 | vial jitter fixed, vials in reach | 12/18 | 2/18 |
+| 11-28 | + global IK, planned moves, finger friction 3.0 | 11/18 | 5/18 |
+| 11-28 | + squeeze 2° (was 12°) | 10–11/18 | 8–10/18 |
+| 11-28 | + one retry on a lift loss | 13/18 | **11/18** |
 
-**`place_in_rack`**: all 6 of those picks reached the release with the vial 6–8° from vertical,
-seated on the plate and 0.5 cm from the slot centre. After the release the vial leans 21–36° on a
-rail, and 2 of the 6 counted as placed under the ≤ 26° criterion. The lean develops between the
-release and the end of the retreat: in the run that was instrumented, `tilt_at_release` was 7.6° and
-`tilt_after_release_deg` was 22°.
+Agent (GPT-6 Astra over Bedrock, recording on): 2 of 2 completed episodes succeeded by ground truth
+(161 s / 18 tool calls and 223 s / 23 calls, three and four `pick_vial` attempts respectively).
+The dataset is `datasets/agent_day2/` in the stack bucket (2 episodes, 7514 frames). A third
+episode was cut off by an operator shutdown, not by the agent.
 
-So the end-to-end scripted rate is 2 placements out of 12 episodes. **This is below the old
-platform's rate** — the reference run recorded on the workshop stack was 100 agent episodes with 2
-failures (see `README.md`). The port is not a regression in capability that anyone should work
-around; it is unfinished tuning on a different contact model, and the open items below say what is
-left.
+### What was actually failing (traced, not guessed)
 
-### Changes that helped (keep these)
+1. **Vials moving by themselves on the mat and in the rack.** `launch_simulation` reads a
+   `physics` key from the launcher args as a *backend override* and replaced the tutorial's tuned
+   MJWarp solver (implicitfast, 50 iterations, matched soft contacts) with a stock one. Every vial
+   bounced ±0.35 mm at 0.05 m/s. Fix: the env server hides that key (`env_server.main`). Also the
+   vials were authored inside the mat (z 0.045, rest height 0.052) and were ejected at reset; they
+   now spawn 8 mm above rest.
+2. **Jaw closed beside the vial.** The local servo picked the elbow-down branch for the right-hand
+   vial and let the roll about the tool axis drift. Fix: `kinematics.py`, a forward/global inverse
+   kinematics built from the USD joint frames read at start-up (validated 0.0 mm / 0.0° against the
+   simulator at three postures), and `move_ee_planned`, which solves the whole pose under joint
+   limits from elbow-up seeds, moves there in joint space, then servos the last millimetres. An
+   unreachable pose is now refused before the arm moves, with its residual.
+3. **Vial lost during the lift.** Traced at 25 Hz: the jaw stalled at −0.5° on the vial, then kept
+   closing *through* it for 1.5 s towards the squeeze target (−12°) until the vial popped out of the
+   fingers. On Newton's soft contacts a firm squeeze is the failure. 2° past the stall holds; 4°
+   lost 4 of 6, 8–12° lost most. Finger/vial friction raised to 3.0 (tutorial contact model: 0.7)
+   and the pinch moved 4 cm towards the cap (the tutorial policy's own grasp point) so the cap
+   shoulder stops the slide. What remains (3 of 18) is a genuine slip as the arm accelerates;
+   `pick_vial` now retries once, which recovers most.
+4. **Vial dropped during the carry.** With the cap-side grasp the vial hangs 35–45° in the jaw and
+   swung against the fingers during the carry (4 of 4 lost). Fix: stand the vial up *first*, right
+   after the lift, in place; then carry it upright.
+5. **Vial leaning after release.** The tutorial rack is a cage (plate, posts, rails); a vial that
+   drops even 1 cm slides and leans on a rail. Fix: insert until the bottom sits on the plate
+   (`INSERT_DEPTH_M` 0.0585) and open the jaw over 2 s. Final tilts are now 7–24°.
 
-- The capped-lead target integration described under Measurements. Without it no lift completed.
-- `place_in_rack` rises and carries with the grasp orientation, pans, stages the arm in joint space
-  (`PRESENT_POSTURE_RAD`: `shoulder_lift` −1.26, `elbow_flex` 1.50, `wrist_flex` −0.40) and only
-  then servos the vial upright.
-- The insert goes down until the vial's bottom sits on the plate (`INSERT_DEPTH_M` 0.0585), then
-  straightens to 2.5°, then opens the jaw over 2 s.
+### Constants that matter (all overridable by environment variable through `simteleop-up`)
+
+| Constant | Value | Env var |
+|---|---|---|
+| grasp tilt | 15° | `SIMTELEOP_GRASP_TILT_DEG` |
+| grasp offset towards the cap | 0.04 m | `SIMTELEOP_GRASP_ALONG_M` |
+| squeeze past the stall | 2° | `SIMTELEOP_SQUEEZE_DEG` |
+| finger/vial friction (Newton) | 3.0 | `SIMTELEOP_FINGER_MU` |
+| regrip | off (= grasp tilt) | `SIMTELEOP_REGRIP_TILT_DEG` |
+| insert depth below the rim | 0.0585 m | `SIMTELEOP_INSERT_DEPTH_M` |
 
 ### Tried and rejected (each made it worse)
 
 | Change | Result |
 |---|---|
-| Joint-space staging before the pick's hover | the jaw then missed on all vials: the roll about the tool axis came out wrong |
+| Joint-space staging posture before the pick's hover | the jaw missed on all vials: the roll about the tool axis came out wrong |
 | Approaching vials along the base-to-vial line | lifts slipped |
 | Requiring 8 consecutive in-tolerance steps before `move_ee` converges | more *"jaw closed without touching"* |
 | Servoing during the 0.3 s settle at the end of `move_ee` | more *"jaw closed without touching"* |
+| A final "straighten" servo before release | re-derived orientation moved the arm 5–13 cm with the vial half inserted; dropped it |
+| Fixed joint-space staging posture over the rack (`PRESENT_POSTURE_RAD`) | lost the vial 5 of 5 with the cap-side grasp |
+| Grasp offset 0.015–0.035 m | 0–2 of 18 placed (pinch on the body slides; at 0.03 the planner's branch flipped) |
+| Squeeze 4°, 8°, 12° | lifts lost (see 3 above) |
+| Friction 1.5 | 3/6 picked vs 4/6 at 3.0 |
+| Cap-down hold (180° wrist roll) | 2–3 of 18; the roll itself loses the vial |
 
 ## Deployment notes
 
@@ -181,20 +213,20 @@ BPA is an account-level setting, so treat it as a first-boot troubleshooting ite
 
 ## Open items
 
-1. **`vial_3`.** Elbow-branch selection and roll about the tool axis in `pick_vial`. The IK is
-   verified, so the fix is in choosing the branch (prefer elbow-up for the panned reach) and in
-   constructing the grasp orientation, not in the solver.
-2. **The regrip on Newton.** *"Lost the vial while turning the jaw around it"* is a contact-model
-   problem on soft Newton contacts; decide whether the regrip stage is still needed at all now that
-   the success criterion is 26° rather than 15°.
-3. **Release lean on the rack cage.** The vial is seated and within 8° of vertical at release and
-   ends up at 21–36°. Look at the retreat: either hold the jaw's opening and the lift apart in time,
-   or keep a finger in contact until the vial's own base is stable.
-4. **Baselines to record.** A 10-episode scripted baseline and a 10-episode agent baseline, both on
-   Newton, so the next change has a number to beat.
-5. **Re-run cdk-nag** on the current stack and refresh the evidenced suppressions.
-6. **Remove the leftover `us-east-1` stack**, if the failed capacity attempt left one.
-7. Optional: re-tune the PhysX preset, now that it exists only as a comparison backend.
+1. Lift slip (3 of 18 even with friction 3.0): a slower lift (`path_speed_mps` 0.06 for the first
+   2 cm) or a brief hold after the close may remove the retry.
+2. "Jaw closed without touching the vial" (2 of 18): both on `vial_3` at 30° pan; the planned
+   hover converges to 1.6 cm, which is at the edge of the 4 mm descend tolerance. A second planned
+   descend, or a hover 4 cm higher, is the next thing to try.
+3. Release lean (final tilts up to 24°): the cage has no walls; a slower retreat straight up may
+   help. The success threshold is the tutorial's 26°.
+4. Record a 10-episode agent baseline with recording on, publish, and compare with the 98/100 of
+   the old stack. Expect lower: each agent episode now takes 160–220 s and 3–4 pick attempts.
+5. The jaw camera (`camera_gripper`) renders at 30 Hz; the tutorial's own wrist camera is 80×60.
+   640×480 is fine on Newton (78 steps/s) but costs on PhysX.
+6. `tests/`: there is no unit test for `kinematics.py`; its validation lives in
+   `runs/bench/jac_check2.py` on the box. A fixture with three recorded postures would make it
+   permanent.
 
 ## How to continue
 

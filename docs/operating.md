@@ -96,8 +96,12 @@ commands):
 |---|---|---|
 | `SIMTELEOP_AGENT_MODEL` | `global.openai.gpt-6-astra` (from the `agentModelId` context key) | Bedrock model id; Anthropic ids skip the image-hoisting wrapper |
 | `SIMTELEOP_WALL_S` | 900 | per-episode wall-clock budget |
-| `SIMTELEOP_GRASP_TILT_DEG` | 35 | grasp approach tilt (reach at the far vials) |
-| `SIMTELEOP_REGRIP_TILT_DEG` | 12 | tilt the jaw is turned to around the vial on the mat before lifting (what makes the cap-up hold reachable) |
+| `SIMTELEOP_GRASP_TILT_DEG` | 15 | grasp approach tilt from vertical (35 on the old workshop asset) |
+| `SIMTELEOP_GRASP_ALONG_M` | 0.04 | pinch this far from the vial centre towards the cap; the cap shoulder stops the slide on Newton |
+| `SIMTELEOP_SQUEEZE_DEG` | 2 | jaw squeeze past the stall; more than 4° pushes the vial out on Newton's soft contacts |
+| `SIMTELEOP_FINGER_MU` | 3.0 | finger/vial friction on Newton (0 = the tutorial's 0.7) |
+| `SIMTELEOP_INSERT_DEPTH_M` | 0.0585 | vial bottom below the rim at release (= resting on the rack plate) |
+| `SIMTELEOP_REGRIP_TILT_DEG` | 15 (= grasp tilt: regrip off) | set below the grasp tilt to turn the jaw around the vial on the mat before lifting; it lost the vial on Newton |
 | `SIMTELEOP_RELEASE_MAX_TILT_DEG` | 15 | the place primitive refuses to let go of a vial tilted more than this |
 | `SIMTELEOP_TOOL_AXIS`, `SIMTELEOP_TCP_OFFSET` | `-z`, `0.01,0.01,-0.09` | gripper geometry (another embodiment) |
 | `SIMTELEOP_ENV_HOST`, `SIMTELEOP_ENV_PORT` | `127.0.0.1`, `7010` | where the agent finds the environment server |
