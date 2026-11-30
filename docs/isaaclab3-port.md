@@ -189,19 +189,85 @@ regrip off:
 | 2° | 1.0 | 0.04 | 4/6 | 0/6 (lost standing up) |
 | 6° | 1.0 | 0.04 | 4/6 | 1/6 |
 
-The retune for the light vial is the next job; the 11/18 and 7/10 figures above were measured with
-the wrong mass and should be read as such.
+The 11/18 and 7/10 figures above were measured with the wrong mass and should be read as such.
+
+### Retune for the 20 g vial (2026-11-29/30)
+
+Each row is an 18-episode scripted batch (six seeds × three vials). The pick and the place were
+retuned separately; every change below was traced at 20 Hz before it was made.
+
+| Step | Picked | Placed | What the trace showed |
+|---|---|---|---|
+| mass fixed, old constants | 6/18 | 6/18 | fixed squeeze crushed through the soft contact |
+| force-gated close (stop at 8 N + 2°), pinch hold while moving | 16/18 | 4/18 | 7 of 16 lifts lost while standing the vial up |
+| + hinge-free stand-up (roll, pitch, roll) | 15/18 | 9–10/18 | 3 picks closed on the neighbouring vial |
+| + jaw opened 22° not 60° before the descent | 17/18 | 10/18 | releases at the roomy slots rolled to 26–38° |
+| + cap-side pinch 0.03 m | 17/18 | 10/18 | 3 stand-ups unreachable for the right-hand vial |
+| + pitch step planned over all branches | 17/18 | 8/18 | 3 vials still in the jaw after the retreat |
+| + pinch hold off after the release, shoulder retreat | 17/18 | **13/18** | 2 lost in the carry (fast pan), 2 off the slot (reach) |
+
+What each step fixed:
+
+1. **Close on force, not angle.** `motion.gripper` advances the jaw target in small steps and
+   freezes it when the jaw/vial contact force (`contact_force` op, Newton contact sensor) passes
+   `GRASP_FORCE_N` (8 N) plus `SQUEEZE_DEG`. The fingers meet the 29 mm vial at a jaw angle near 0°
+   with 17 N; the old fixed target (−8°) squeezed through the soft contact until the pinch fell to
+   6 N and the vial popped out. `_hold_pinch` nudges the jaw closed (0.15°/step) whenever the force
+   drops below 4 N while a vial is held.
+2. **Never rotate about the hinge.** A two-finger pinch across a cylinder is a free hinge about the
+   line through the two contacts (the gripper's x axis). Slerping towards the upright orientation,
+   even in 15° stages, rotates about that hinge: the vial swung about the fingertips and slid out
+   (pinch 7 → 0 N in 0.4 s). `_upright_waypoints` composes the stand-up from a wrist roll (about the
+   tool axis), the arm's pitch (about the pivot, which the roll first makes tangential) and a final
+   roll; none of the three turns about x. The roll steps move the roll joint alone (`_roll_only`),
+   because the global solver flipped the elbow for a pure roll and the joint-space path to the other
+   branch swung through pitches the hinge did not survive. The pitch step is a planned joint move
+   over all branch seeds: the pitch joints' axes are parallel to the pivot, so any joint-space path
+   between two pitch postures turns the gripper about the pivot only.
+3. **Open only as far as the vial needs.** Fully open (60°) the fingertips are 10 cm apart and the
+   moving jaw came down 7.7 cm beside the target, on top of vial_1 when picking vial_2 (vials 6–7 cm
+   apart in seeds 3, 8, 12, 13). `PREGRASP_OPEN_DEG` 22° gives a 5.5 cm gap. The release uses the
+   same opening: the tool is horizontal there with the fingers at the height of the vial's upper
+   body, and a 60° opening sweeps the jaw through the neighbouring slot.
+4. **Pinch 3 cm towards the cap.** At 0.0 the equator pinch slid along the vial's axis as it became
+   vertical (7 of 16); at 0.04 the fingers landed on the cap (6 picked). The collider profile
+   (`vial_opaque.usda`): body r 15.5 mm to z 0.085, cap r 17.0 mm to 0.099, a dome bottom r 3 →
+   15.5 mm over the last 17 mm. The shoulder at +0.044 from the centre stops the slide.
+5. **Let go cleanly.** `move_ee`, `hold` and `move_joints` kept the pinch hold running after the
+   release: a vial leaning on a finger with > 0.3 N made the jaw close on it again (3 of 18 "placed"
+   vials still in the jaw, 3 knocked to 26–32°). They take `keep_pinch=False` after the release.
+   The gripper then moves 1.2 cm away from the vial along −x (the vial rests on the fixed finger,
+   whose rise would catch the 1.5 mm cap lip) and rises; over the near slot the arm is folded at
+   the wrist and elbow limits and cannot servo up, so it pitches the shoulder back 20° instead.
+
+Why the vial still leans 7–24° when "placed": its bottom is a dome, so it cannot stand on the plate
+by itself; it rolls until it leans on a top rail. Released at the near slot it leans on the near
+rail at 8–21°. At the x = 0.24 slots (tried with `_best_slot`, which ranks slots by the hold
+posture's margin from the joint limits) the wrist housing sits on the near rail 7 mm before the
+bottom reaches the plate, and after the drop the dome rolled inwards and the vial settled across
+the far rail at 26–38°. Leaning the vial 5–7° towards the far rail before lowering (`LEAN_DEG`)
+did not help (6–7/18) and is off; hanging the vial by its cap lip was tried and never engaged
+(the lip is 1.5 mm). Moving the TCP to the measured fingertip midpoint (0, 0, −0.09) lost 5 picks
+(the far-right vial's descent went to the other branch) and was reverted.
 
 ### Constants that matter (all overridable by environment variable through `simteleop-up`)
 
 | Constant | Value | Env var |
 |---|---|---|
 | grasp tilt | 15° | `SIMTELEOP_GRASP_TILT_DEG` |
-| grasp offset towards the cap | 0.04 m | `SIMTELEOP_GRASP_ALONG_M` |
+| grasp offset towards the cap | 0.03 m | `SIMTELEOP_GRASP_ALONG_M` |
+| grasp depth (TCP above the vial centre) | 0.005 m | `SIMTELEOP_GRASP_DEPTH_M` |
+| jaw opening before the descent and at the release | 22° | `SIMTELEOP_PREGRASP_OPEN_DEG` |
+| close stops at this jaw/vial force | 8 N | `SIMTELEOP_GRASP_FORCE_N` |
 | squeeze past the stall | 2° | `SIMTELEOP_SQUEEZE_DEG` |
 | finger/vial friction (Newton) | 3.0 | `SIMTELEOP_FINGER_MU` |
 | regrip | off (= grasp tilt) | `SIMTELEOP_REGRIP_TILT_DEG` |
+| stand-up path speed | 0.04 m/s | `SIMTELEOP_UPRIGHT_SPEED_MPS` |
+| fastest pan with a vial held upright | 20°/s | `SIMTELEOP_PAN_DEG_PER_S` |
 | insert depth below the rim | 0.0585 m | `SIMTELEOP_INSERT_DEPTH_M` |
+| release gate (tilt) | 20° | `SIMTELEOP_RELEASE_MAX_TILT_DEG` |
+| slot choice: minimum joint margin (0 = nearest slot) | 0 | `SIMTELEOP_SLOT_MIN_MARGIN_DEG` |
+| lean towards the rail before lowering | 0° (off) | `SIMTELEOP_LEAN_DEG` |
 
 ### Tried and rejected (each made it worse)
 

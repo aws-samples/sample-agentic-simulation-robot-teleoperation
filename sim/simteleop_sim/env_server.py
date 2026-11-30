@@ -63,7 +63,7 @@ from simteleop_sim.task_cfg import VIAL_HORIZONTAL_XYZW, VIAL_POSITIONS, make_en
 VIAL_JITTER_M = 0.015
 VIAL_YAW_JITTER_RAD = math.radians(12.0)  # rows 8 cm apart: a vial end swings 1.2 cm at 12 deg, so two vials (3.5 cm wide) cannot overlap at spawn (at 25 deg they did and one was ejected 20 cm; 2026-11-28)
 
-QUICK_OPS = {"ping", "state", "bodies", "frame", "record", "shutdown"}
+QUICK_OPS = {"ping", "state", "bodies", "frame", "record", "shutdown", "contact_force"}
 MOTION_OPS = {"move_joints", "move_ee", "gripper", "home", "pick_vial", "place_in_rack", "reset"}
 
 
@@ -170,6 +170,8 @@ class Server:
                 ls.send(pr.ok(self.reader.snapshot(self.step_count).to_json(), rid))
             elif op == "bodies":
                 ls.send(pr.ok(self.reader.bodies(), rid))
+            elif op == "contact_force":
+                ls.send(pr.ok(self.reader.contact_forces(), rid))
             elif op == "frame":
                 ls.send(pr.ok(self.frame(req.get("camera", "external_D455"), int(req.get("quality", 80))), rid))
             elif op == "record":

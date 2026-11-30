@@ -35,7 +35,13 @@ TOOL_AXIS = os.environ.get("SIMTELEOP_TOOL_AXIS", "-z")
 #: Tool centre point (between the fingertips) in the gripper body frame, metres. From the link mesh
 #: extents reported by the `bodies` op on the workshop asset (2026-09-29): the fixed finger reaches
 #: z = -0.104 along the tool axis; the jaw pivots at (0.020, 0.019, -0.023) and is 0.082 long, so its
-#: closed tip is near (0.02, 0.02, -0.10). Override with SIMTELEOP_TCP_OFFSET="x,y,z".
+#: closed tip is near (0.02, 0.02, -0.10). On the Isaac Lab 3.0 ``so101`` asset the fingertips were
+#: measured (2026-11-29, FIXED_TIP_LOCAL / JAW_TIP_LOCAL below) at x = -0.013 and +0.013, y = 0, z =
+#: -0.0995, so the pinch point is on the gripper's z axis and this value puts the fixed finger
+#: 2.3 cm from a vial's axis (0.85 cm clear of its side) with the jaw rolling the vial into it.
+#: Moving it to (0, 0, -0.09) was tried 2026-11-30 and lost 5 of 18 picks (the far-right vial's
+#: descent ended 11 cm off in the other branch; every depth and reach was tuned against this value),
+#: so it stays. Override with SIMTELEOP_TCP_OFFSET="x,y,z".
 TCP_OFFSET_LOCAL = np.array([float(v) for v in os.environ.get("SIMTELEOP_TCP_OFFSET", "0.01,0.01,-0.09").split(",")])
 
 
@@ -234,6 +240,29 @@ class SceneReader:
         per_filter = forces.max(dim=0).values
         names = list(self.vials.keys())
         return [names[i] for i in range(min(len(names), per_filter.shape[0])) if float(per_filter[i]) > force_threshold_n]
+
+    def contact_force_max(self) -> float:
+        """Largest jaw/vial contact force (N); 0 without a sensor."""
+        if self.contact is None:
+            return 0.0
+        fm = self.contact.data.force_matrix_w
+        if fm is None:
+            return 0.0
+        return float(torch.linalg.norm(_t(fm)[0], dim=-1).max())
+
+    def contact_forces(self) -> dict[str, Any]:
+        """Jaw/vial contact force per vial (N) and the jaw's net contact force, for grasp diagnostics."""
+        if self.contact is None:
+            return {}
+        out: dict[str, Any] = {}
+        fm = self.contact.data.force_matrix_w
+        if fm is not None:
+            forces = torch.linalg.norm(_t(fm)[0], dim=-1).max(dim=0).values
+            out["per_vial_n"] = {n: round(float(forces[i]), 3) for i, n in enumerate(self.vials) if i < forces.shape[0]}
+        nf = getattr(self.contact.data, "net_forces_w", None)
+        if nf is not None:
+            out["jaw_net_n"] = round(float(torch.linalg.norm(_t(nf)[0]).max()), 3)
+        return out
 
     def object_state(self, name: str) -> ObjectState:
         obj = self.vials[name] if name in self.vials else self.rack

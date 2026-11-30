@@ -34,10 +34,34 @@ HOVER_M = 0.08
 #: Approach tilted from vertical towards the robot base: a pure top-down pose at the far vials needs
 #: the wrist at its limit (measured 2026-09-29: 5.7 cm short at x=0.31 with Wrist_Pitch at 94 deg).
 GRASP_TILT_DEG = float(__import__("os").environ.get("SIMTELEOP_GRASP_TILT_DEG", "15"))  # 35 on the workshop asset (15/30 fell short there); 15 reaches on the Isaac Lab 3.0 asset with the vials at x 0.17-0.21 and needs less reorientation at the rack
-#: TCP height above the vial centre at the grasp. The fixed finger reaches 1.4 cm past the TCP, so
-#: at 0 the finger is in the mat (measured: descend stalls at TCP z=0.049); at +0.015 the fingertip is
-#: at the cylinder centre height.
-GRASP_DEPTH_M = 0.015
+#: TCP height above the vial centre at the grasp. The fingers must reach BELOW the cylinder's equator:
+#: pinched at the equator (the old +0.015, fingertips at the centre height) the pads squeeze a
+#: converging surface and the vial squirts out past the tips under any disturbance -- traced
+#: 2026-11-29 on Isaac Lab 3.0 / Newton: a pure 70 deg wrist roll with the vial lifted slid it out
+#: in 1 s (pinch 7 -> 0 N) 7 of 16 times; at +0.005 (tips 1 cm below the centre, where the descent
+#: stalls on the mat at TCP z=0.058 whatever is asked) the same roll, pitch and roll-up kept it 3 of 3.
+GRASP_DEPTH_M = float(__import__("os").environ.get("SIMTELEOP_GRASP_DEPTH_M", "0.005"))
+#: The vial is set down leaning this much (deg) TOWARDS the rack rail it will rest on. Its bottom is a
+#: dome (collider r 3 -> 15.5 mm over the last 17 mm), so it cannot stand on the plate by itself: it
+#: rolls until it leans on a top rail (11-21 deg, the successes) or, falling towards the open middle
+#: of the cage, lies down (76-88 deg, 2026-11-30). The arm can only pitch in the radial plane, so a
+#: slot in the far row is leaned outwards onto the far rail and one in the near row inwards onto the
+#: near rail. Pitching the tool down for the far row also lifts the wrist housing clear of the near
+#: rail, which stopped the horizontal hold 7 mm above the plate (TCP z 0.15, lead saturated at 20 deg).
+#: Letting the vial hang by its cap instead was tried: the cap lip is 1.5 mm; it never engaged.
+#: Measured 2026-11-30 at the x=0.24 slots, 18 episodes each: lean 7 deg -> 6 placed, 5 deg -> 7; the
+#: dome bottom rolled inwards and the vial settled across the rail at 26-38 deg. Off by default.
+LEAN_DEG = float(__import__("os").environ.get("SIMTELEOP_LEAN_DEG", "0"))
+#: A rack slot is preferred only if the hold posture over it keeps every arm joint this far from its
+#: limit; otherwise the nearest free slot. At 0 (default) the nearest free slot is always taken: over
+#: it the wrist sits at its -95 deg limit and 2-3 of 18 vials end 1.0-1.4 cm off the slot, but the
+#: vial released there leans on the near rail at 8-21 deg (10 of 15 reaching it, 2026-11-30), whereas
+#: the roomier x=0.24 slots let it roll across the far rail to 26-38 deg.
+SLOT_MIN_MARGIN_DEG = float(__import__("os").environ.get("SIMTELEOP_SLOT_MIN_MARGIN_DEG", "0"))
+#: Fastest pan (deg/s) with a vial held upright.
+PAN_DEG_PER_S = float(__import__("os").environ.get("SIMTELEOP_PAN_DEG_PER_S", "20"))
+#: Jaw angle (deg) the gripper opens to before the descent (fingertip gap 26 mm at 0 deg + ~1.3 mm/deg).
+PREGRASP_OPEN_DEG = float(__import__("os").environ.get("SIMTELEOP_PREGRASP_OPEN_DEG", "22"))
 #: 12 cm put the far vials (x~0.28) at the edge of reach, where the IK let the tool rotate and the vial
 #: slid out (rose 5-9 cm of 12). 8 cm clears the mat; the place primitive rises further on its own.
 LIFT_M = 0.08
@@ -48,7 +72,10 @@ MIN_LIFT_FOR_SUCCESS_M = 0.05
 #: On Newton the jaw's friction does not hold a centre pinch: the vial rotated in the jaw during the
 #: lift and slid out (2026-11-28, 3 of 6 with a 15 deg grasp). Pinching 4 cm towards the cap, as the
 #: tutorial's own policy does, with a 12 deg squeeze lifted 5 of 6; the wider cap stops the slide.
-GRASP_ALONG_M = float(__import__("os").environ.get("SIMTELEOP_GRASP_ALONG_M", "0.04"))
+#: At 20 g (2026-11-30, force-gated close, 18 episodes each): 0.0 picked 16-17 but the equator pinch
+#: slid out when the vial was stood up (7 of 16); 0.04 put the fingers on the cap (6 picked); 0.03
+#: picked 17 and the cap shoulder (collider: body r 15.5 mm to z 0.085, cap r 17.0) stops the slide.
+GRASP_ALONG_M = float(__import__("os").environ.get("SIMTELEOP_GRASP_ALONG_M", "0.03"))
 #: After closing, with the vial still on the mat, the gripper is rotated about the pinch point from
 #: the forward grasp tilt (35 deg, needed for reach) down to this forward tilt. The mat keeps the vial
 #: horizontal while the jaw turns around it (measured 2026-10-07: in-hand offset 31 -> 3 deg), so the
@@ -61,6 +88,8 @@ REGRIP_TILT_DEG = float(__import__("os").environ.get("SIMTELEOP_REGRIP_TILT_DEG"
 #: the arm bent back, elbow high, tool forward and ~20 deg up. Read off the converged servo solutions
 #: of 2026-11-27 ([-72, 86, -23] deg); the pan and the wrist roll are kept from the carry.
 PRESENT_POSTURE_RAD = (-1.26, 1.50, -0.40)
+#: Path speed (m/s) of the three hinge-free turns that stand a held vial up after the lift.
+UPRIGHT_SPEED_MPS = float(__import__("os").environ.get("SIMTELEOP_UPRIGHT_SPEED_MPS", "0.04"))
 #: How far below the slot entry the vial's bottom is when it is released (cap-up hold).
 #: Rim 0.073, base plate top 0.014 (rack frame): 0.0585 sets the bottom on the plate (half a millimetre
 #: above) so the vial is standing when the jaw opens. The cage has no hole walls, only corner posts and
@@ -121,7 +150,12 @@ def _pick_vial_once(reader: SceneReader, ik: mo.IKSolver, vial: str, hover_m: fl
     log: dict[str, Any] = {"vial": vial, "start_centre": v0.centre, "depth_m": depth, "tilt_deg": tilt, "along_m": along}
 
     # 1. open, 2. hover above the centre, 3. descend, 4. close, 5. lift.
-    log["open"] = yield from mo.gripper(reader, mo.JAW_OPEN_RAD)
+    # Open only as far as the vial needs. Fully open (60 deg) the fingertips are 10 cm apart and the
+    # moving jaw comes down 7.7 cm beside the target -- on top of the neighbouring vial when the
+    # vials lie 6-7 cm apart (seeds 3, 8, 12, 13: the jaw closed on vial_1 while picking vial_2,
+    # traced 2026-11-30). At PREGRASP_OPEN_DEG the gap is ~5.5 cm: 1.3 cm clear of a 29 mm vial each
+    # side, and the jaw tip lands 3.5 cm from the centre, clear of a neighbour 4.6 cm away.
+    log["open"] = yield from mo.gripper(reader, math.radians(PREGRASP_OPEN_DEG))
     hover_p, hover_q = geo.top_down_grasp_pose(v0.position, v0.quaternion, hover_m, TOOL_AXIS, tilt_deg=tilt, along_m=along)
     # Planned, not servoed: the global solve fixes the elbow branch and the roll about the tool axis
     # before the arm moves, and refuses an unreachable hover with its residual (see move_ee_planned).
@@ -186,7 +220,7 @@ def _pick_vial_once(reader: SceneReader, ik: mo.IKSolver, vial: str, hover_m: fl
 #: slides in, a tilted one lands on the rim and stays there (measured 2026-10-07: 33-37 deg). With
 #: 6 cm of the vial inside the hole at the release, the wall limits the tilt to ~10 deg anyway; the
 #: gate equals the verdict's 15 deg (a 10 deg gate refused two of eight at 11 deg).
-RELEASE_MAX_TILT_DEG = float(__import__("os").environ.get("SIMTELEOP_RELEASE_MAX_TILT_DEG", "15"))
+RELEASE_MAX_TILT_DEG = float(__import__("os").environ.get("SIMTELEOP_RELEASE_MAX_TILT_DEG", "20"))
 RELEASE_MAX_OFFSET_M = 0.010
 
 
@@ -197,6 +231,176 @@ def _radial_pitched(tcp_xy, pitch_deg: float) -> np.ndarray:
     r = r / (np.linalg.norm(r) or 1.0)
     t = math.radians(pitch_deg)
     return math.cos(t) * r + np.array([0.0, 0.0, -math.sin(t)])
+
+
+def _unit(v) -> np.ndarray:
+    v = np.asarray(v, dtype=float)
+    return v / (np.linalg.norm(v) or 1.0)
+
+
+def _perp(v, n) -> np.ndarray:
+    """Component of ``v`` perpendicular to the unit vector ``n``, normalised."""
+    n = _unit(n)
+    return _unit(np.asarray(v, dtype=float) - np.dot(v, n) * n)
+
+
+def _upright_waypoints(reader: SceneReader, held: str, tcp_xy, tangent_sign: float) -> list[np.ndarray]:
+    """The three gripper orientations of a hinge-free stand-up, from the current pose.
+
+    A two-finger pinch across a cylinder is a free hinge about the line through the two contacts
+    (gripper x): rotating the gripper about x leaves the vial behind, it swings about the fingertips
+    and slides out along them (traced 2026-11-29: the vial centre moved 2.5 cm along the fingers in
+    0.4 s while the pinch force fell 7 -> 0 N, 7 of 16 lifts). Rotations about the tool axis z
+    (wrist roll) and about the pivot y (the arm's pitch) move the contacts WITH the vial, so the
+    stand-up is composed of those only:
+      1. roll until the pivot is horizontal and tangential (perpendicular to the base's vertical
+         plane, the one plane the 5-DOF arm pitches in);
+      2. pitch until the tool axis is horizontal, fingers pointing away from the base -- the arm's
+         pitch is exactly a rotation about the (tangential) pivot;
+      3. roll +-90 deg so the pivot points up with the vial's cap (local +z, which lies along +-y in
+         the jaw) on top.
+    ``tangent_sign`` picks which way the pivot points in step 1 (both are valid; they differ in the
+    wrist roll step 3 needs, and one may hit the +-160 deg roll limit).
+    """
+    up = np.array([0.0, 0.0, 1.0])
+    _, q = reader.tcp_pose_w()
+    R = geo.quat_to_matrix([float(x) for x in q])  # columns: gripper x, y, z in the world
+    radial = _unit([float(tcp_xy[0]), float(tcp_xy[1]), 0.0])
+    tangent = tangent_sign * np.cross(up, radial)
+    cap_sign = 1.0 if float(np.dot(R[:, 1], reader.object_state(held).axis_world)) >= 0 else -1.0  # cap along +y or -y
+    # 1. roll about z: y -> tangent (projected perpendicular to z, which lies in the radial plane)
+    z1 = R[:, 2]
+    y1 = _perp(tangent, z1)
+    q1 = geo.matrix_to_quat(np.column_stack([np.cross(y1, z1), y1, z1]))
+    # 2. pitch about y: tool axis (-z) -> horizontal, pointing away from the base
+    sign = -1.0 if TOOL_AXIS.startswith("-") else 1.0
+    z2 = _perp(sign * radial, y1)
+    q2 = geo.matrix_to_quat(np.column_stack([np.cross(y1, z2), y1, z2]))
+    # 3. roll about z: y -> up with the cap on top
+    y3 = _perp(cap_sign * up, z2)
+    q3 = geo.matrix_to_quat(np.column_stack([np.cross(y3, z2), y3, z2]))
+    return [q1, q2, q3]
+
+
+def _solve_same_branch(reader: SceneReader, tcp_p, quat, q_seed=None) -> dict[str, Any]:
+    """Global IK for a TCP pose with a strong continuity cost towards the current joints (or
+    ``q_seed``). Used for the pitch step of the stand-up: every pitch joint's axis is parallel to the
+    pivot there, so whichever elbow branch the solve lands on, the joint-space path rotates the
+    gripper about the pivot only. (Seeding from the current posture alone was tried and failed with
+    a 96 deg residual when the roll step had left the arm elbow-down, 2026-11-30.)"""
+    from .scene_state import TCP_OFFSET_LOCAL
+
+    quat = geo.quat_normalize(quat)
+    link_p = np.asarray(tcp_p, dtype=float) - geo.quat_rotate(quat, TCP_OFFSET_LOCAL)
+    q_now = reader.joints().detach().cpu().numpy().astype(float) if q_seed is None else np.asarray(q_seed, dtype=float)
+    from .kinematics import branch_seeds
+
+    return reader.kin.solve(link_p, quat, q_now, seeds=branch_seeds(link_p, q_now), continuity_weight=0.3)
+
+
+def _move_same_branch(reader: SceneReader, ik: mo.IKSolver, tcp_p, quat, duration_s: float = 2.0, max_pos_err_m: float = 0.03, max_rot_err_deg: float = 20.0) -> mo.Motion:
+    """Joint-space move to the same-branch solution for a TCP pose, then servo out the residual."""
+    sol = _solve_same_branch(reader, tcp_p, quat)
+    plan = {"planned": True, "plan_position_error_m": sol["position_error_m"], "plan_orientation_error_deg": sol["orientation_error_deg"], "plan_joints_deg": [round(math.degrees(float(x))) for x in sol["q"]]}
+    if sol["position_error_m"] > max_pos_err_m or sol["orientation_error_deg"] > max_rot_err_deg:
+        return {**plan, "converged": False, "reachable": False, "steps": 0}
+    q_goal = reader.last_targets.detach().cpu().numpy().copy()
+    q_goal[:5] = sol["q"]
+    log_joint = yield from mo.move_joints(reader, q_goal, duration_s=duration_s, settle_s=0.2)
+    res = yield from mo.move_ee(reader, ik, tcp_p, quat, timeout_s=2.0, pos_tol_m=0.012, axis_tol_deg=6.0, path_speed_mps=UPRIGHT_SPEED_MPS)
+    return {**plan, "reachable": True, "joint_move": {k: log_joint.get(k) for k in ("reached", "max_arm_error_rad")}, **res}
+
+
+def _roll_only(reader: SceneReader, quat, q_from=None) -> tuple[float | None, float]:
+    """Wrist_Roll angle (rad) that turns the gripper to ``quat`` from the current (or ``q_from``)
+    posture with the other joints held, and the orientation error (deg) that leaves. None when the
+    roll would leave its joint limits. The roll joint is the gripper's z axis, so a target that
+    differs only by a rotation about the tool axis is reached by this one joint -- the global solver
+    was not trusted with it (seeded from the current posture it still jumped to the other elbow
+    branch for a 77 deg roll, 2026-11-29)."""
+    q = reader.joints().detach().cpu().numpy().astype(float)[:5] if q_from is None else np.asarray(q_from, dtype=float)[:5].copy()
+    lo, hi = geo.joint_limits_rad()
+    _, R_now = reader.kin.fk(q)
+    R_goal = geo.quat_to_matrix(geo.quat_normalize(quat))
+    # rotation from now to goal expressed in the gripper frame; its z component is the roll
+    R_delta = R_now.T @ R_goal
+    alpha = math.atan2(R_delta[1, 0], R_delta[0, 0])
+    best = None
+    for d in (alpha, -alpha):
+        qt = q.copy()
+        qt[4] += d
+        if not (lo[4] <= qt[4] <= hi[4]):
+            continue
+        _, R = reader.kin.fk(qt)
+        err = math.degrees(math.acos(max(-1.0, min(1.0, (np.trace(R.T @ R_goal) - 1.0) / 2.0))))
+        if best is None or err < best[1]:
+            best = (float(qt[4]), err)
+    return best if best is not None else (None, 180.0)
+
+
+def _move_roll_only(reader: SceneReader, ik: mo.IKSolver, tcp_p, quat, duration_s: float = 2.0) -> mo.Motion:
+    """Turn the wrist roll alone to ``quat`` (joint space), then servo the TCP back onto ``tcp_p``
+    (the fingertips sit 1.4 cm off the roll axis, so the roll moves them by up to 2 cm)."""
+    roll, err = _roll_only(reader, quat)
+    if roll is None or err > 20.0:
+        return {"planned": True, "reachable": False, "plan_orientation_error_deg": err, "converged": False, "steps": 0}
+    q_goal = reader.last_targets.detach().cpu().numpy().copy()
+    q_goal[4] = roll
+    log_joint = yield from mo.move_joints(reader, q_goal, duration_s=duration_s, settle_s=0.2)
+    res = yield from mo.move_ee(reader, ik, tcp_p, quat, timeout_s=2.0, pos_tol_m=0.012, axis_tol_deg=6.0, path_speed_mps=UPRIGHT_SPEED_MPS)
+    return {"planned": True, "reachable": True, "plan_orientation_error_deg": err, "joint_move": {k: log_joint.get(k) for k in ("reached", "max_arm_error_rad")}, **res}
+
+
+def _pitched_about_hinge(q, pitch_deg: float) -> np.ndarray:
+    """``q`` rotated about the gripper's own x axis (the hinge through the fingertips) so that the
+    tool axis points ``pitch_deg`` further DOWN (negative: up). A vial held along the pivot leans by
+    the same angle, its top moving away from the base for a positive pitch."""
+    R = geo.quat_to_matrix(geo.quat_normalize(q))
+    cands = []
+    for sgn in (1.0, -1.0):
+        qq = geo.quat_normalize(geo.quat_mul(geo.quat_from_axis_angle(R[:, 0], sgn * math.radians(abs(pitch_deg))), q))
+        cands.append((float(geo.quat_rotate(qq, mo._tool_local_axis())[2]), sgn))
+    down_sgn = min(cands)[1]
+    sgn = down_sgn if pitch_deg >= 0 else -down_sgn
+    return geo.quat_normalize(geo.quat_mul(geo.quat_from_axis_angle(R[:, 0], sgn * math.radians(abs(pitch_deg))), q))
+
+
+def _lean_for_slot(snap, slot_w) -> float:
+    """Signed lean (deg) for a slot: outwards (tool pitched down) in the far row, inwards in the near."""
+    centre = np.mean(np.asarray(snap.rack_slots_world)[:, :2], axis=0)
+    outward = np.linalg.norm(np.asarray(slot_w)[:2]) >= np.linalg.norm(centre)
+    return LEAN_DEG if outward else -LEAN_DEG
+
+
+def _best_slot(reader: SceneReader, snap, free: list[int]) -> tuple[int, dict[str, Any]]:
+    """The free slot whose insert posture has the largest margin from the joint limits (the pose
+    must also be reachable: residual under 1 cm / 10 deg, else the slot scores last)."""
+    from .kinematics import branch_seeds
+    from .scene_state import TCP_OFFSET_LOCAL
+
+    lo, hi = geo.joint_limits_rad()
+    q_now = reader.joints().detach().cpu().numpy().astype(float)
+    scores: dict[int, Any] = {}
+    for i in free:
+        slot_w = np.asarray(snap.rack_slots_world[i])
+        tcp_p, q = geo.slot_place_pose(slot_w, -INSERT_DEPTH_M, TOOL_AXIS)  # TCP with the vial bottom on the plate
+        tcp_p = tcp_p + np.array([0.0, 0.0, 0.03])  # the cap-side pinch puts the TCP ~3 cm above the vial centre
+        if LEAN_DEG:
+            q = _pitched_about_hinge(q, _lean_for_slot(snap, slot_w))
+        link_p = tcp_p - geo.quat_rotate(q, TCP_OFFSET_LOCAL)
+        sol = reader.kin.solve(link_p, q, q_now, seeds=branch_seeds(link_p, q_now))
+        qs = np.asarray(sol["q"])[:4]
+        margin = float(np.min(np.minimum(qs - lo[:4], hi[:4] - qs)))  # pan, lift, elbow, wrist
+        reachable = sol["position_error_m"] < 0.01 and sol["orientation_error_deg"] < 10.0
+        scores[i] = {"margin_deg": round(math.degrees(margin), 1), "residual": [round(sol["position_error_m"], 3), round(sol["orientation_error_deg"], 1)], "reachable": reachable, "joints_deg": [round(math.degrees(float(x))) for x in sol["q"]]}
+    # Nearest slot among those with room to move (margin >= SLOT_MIN_MARGIN_DEG); the farthest slot
+    # had the best margin but at radius 0.28 m the arm sagged 2.5 cm below its target and released
+    # the vial 2.3 cm above the plate (2026-11-30).
+    def key(i):
+        ok = SLOT_MIN_MARGIN_DEG <= 0 or (scores[i]["reachable"] and scores[i]["margin_deg"] >= SLOT_MIN_MARGIN_DEG)
+        return (ok, -float(np.linalg.norm(np.asarray(snap.rack_slots_world[i])[:2])) if ok else scores[i]["margin_deg"])
+    best = max(free, key=key)
+    return best, scores
 
 
 def _hold_orientation(reader: SceneReader, held: str, cap_up: bool) -> tuple[np.ndarray, list[float]]:
@@ -248,12 +452,17 @@ def place_in_rack(reader: SceneReader, ik: mo.IKSolver, slot: int | None = None,
         free = [i for i, f in enumerate(snap.rack_slots_free) if f]
         if not free:
             return {"success": False, "reason": "no free slot"}
-        # Nearest free slot to the robot base is the easiest reach.
-        slot = min(free, key=lambda i: np.linalg.norm(snap.rack_slots_world[i][:2]))
+        # The slot whose hold posture (tool horizontal, pivot up, vial bottom on the plate) keeps the
+        # arm furthest from its joint limits. "Nearest to the base" was used before: over the near slot
+        # (radius 0.20 m) the arm is folded with Wrist_Pitch at its -95 deg limit and Elbow at 81 of
+        # 90, and it cannot move the fingers 1 cm sideways to let go cleanly (2026-11-30).
+        slot, log_slots = _best_slot(reader, snap, free)
+    else:
+        log_slots = None
     if not (0 <= slot < len(snap.rack_slots_world)):
         return {"success": False, "reason": f"slot {slot} out of range 0..{len(snap.rack_slots_world) - 1}"}
     slot_w = np.asarray(snap.rack_slots_world[slot])
-    log: dict[str, Any] = {"vial": held, "slot": slot, "slot_world": slot_w.tolist()}
+    log: dict[str, Any] = {"vial": held, "slot": slot, "slot_world": slot_w.tolist(), "slot_choice": log_slots}
     hang = geo.VIAL_LENGTH_M / 2  # the vial's lower end is half a length below the TCP when it hangs vertical
 
     def vial_now():
@@ -304,14 +513,59 @@ def place_in_rack(reader: SceneReader, ik: mo.IKSolver, slot: int | None = None,
     # in the jaw, and the planner solves the whole posture before moving. Carrying a hanging vial
     # (tilt 37 -> 17 deg during the rise) swung it against the jaw and it fell during the carry
     # (2026-11-28, 4 of 4). Then carry it upright: a vertical vial is the stablest thing to carry.
-    tcp_now, _ = reader.tcp_pose_w()
-    place_q, log["axis_in_gripper_at_lift"] = _hold_orientation(reader, held, cap_up)
+    tcp_now, grasp_q = reader.tcp_pose_w()
+    _, log["axis_in_gripper_at_lift"] = _hold_orientation(reader, held, cap_up)
     up_p = np.array([tcp_now[0], tcp_now[1], carry_p[2]])
-    log["upright_at_lift"] = yield from mo.move_ee_planned(reader, ik, up_p, place_q, duration_s=2.5, max_pos_err_m=0.04, max_rot_err_deg=25.0, settle_timeout_s=3.0, pos_tol_m=0.015, axis_tol_deg=10.0, path_speed_mps=0.06)
+    # Stand the vial up with rotations about the tool axis and the pivot only (see _upright_waypoints):
+    # a slerp towards the hold orientation -- even in 15 deg stages -- rotates about the hinge through
+    # the fingertips and the vial slides out (7 of 16 lifts, 2026-11-29). Of the two mirror-image
+    # sequences take the one whose final roll the wrist can reach.
+    if cap_up:
+        cands = []
+        q_now5 = reader.joints().detach().cpu().numpy().astype(float)[:5]
+        for ts in (1.0, -1.0):
+            wps = _upright_waypoints(reader, held, tcp_now[:2], ts)
+            roll1, err1 = _roll_only(reader, wps[0], q_now5)
+            if roll1 is None:
+                continue
+            q1 = q_now5.copy()
+            q1[4] = roll1
+            sol2 = _solve_same_branch(reader, up_p, wps[1], q1)
+            roll3, err3 = _roll_only(reader, wps[2], sol2["q"])
+            if roll3 is None:
+                continue
+            errs = [(0.0, err1), (sol2["position_error_m"], sol2["orientation_error_deg"]), (0.0, err3)]
+            cands.append((max(e[1] for e in errs) + 100.0 * max(e[0] for e in errs), ts, wps, errs, [round(math.degrees(x)) for x in (roll1, roll3)]))
+        if not cands:
+            return {"success": False, "reason": "no hinge-free stand-up within the wrist roll limits; still held", **log}
+        cands.sort(key=lambda c: c[0])
+        _, tangent_sign, waypoints, errs, rolls = cands[0]
+        log["upright_plan"] = {"tangent_sign": tangent_sign, "residuals": [[round(e[0], 3), round(e[1], 1)] for e in errs], "rolls_deg": rolls}
+        for k, (name, wq) in enumerate(zip(("roll", "pitch", "roll_up"), waypoints)):
+            if name == "pitch":
+                # The arm's pitch IS the rotation about the (now tangential) pivot: after the roll the
+                # three pitch joints' parallel axes lie along y, so a joint-space move to the same-branch
+                # solution turns the gripper about y and nothing else. The local servo was tried here
+                # and folded the arm into the floor for the right-hand vial (2026-11-30, residual 16 cm
+                # / 75 deg, 3 of 3): a 90 deg pitch is not a short path for it.
+                log[f"upright_{name}"] = yield from _move_same_branch(reader, ik, up_p, wq)
+            else:
+                tcp_here, _ = reader.tcp_pose_w()
+                log[f"upright_{name}"] = yield from _move_roll_only(reader, ik, np.asarray(tcp_here, dtype=float), wq)
+            yield from mo.hold(reader, int(0.3 * mo.STEP_HZ))
+            v_now = reader.object_state(held)
+            log[f"upright_{name}_tilt_after"] = v_now.tilt_deg
+            if held not in reader.contact_vials() or v_now.centre[2] < 0.055:
+                in_hand(f"upright_{name}")
+                return {"success": False, "reason": f"vial lost while standing it up after the lift (step {k} {name})", **log}
+            if not log[f"upright_{name}"].get("reachable", True):
+                return {"success": False, "reason": f"stand-up step {k} {name} unreachable (orientation residual {log[f'upright_{name}'].get('plan_orientation_error_deg', 0):.0f} deg); still held", **log}
     in_hand("upright_at_lift")
-    if held not in reader.contact_vials():
-        return {"success": False, "reason": "vial lost while standing it up after the lift", **log}
-    log["pan"] = yield from mo.pan_to_azimuth(reader, slot_w[:2])
+    # Pan no faster than PAN_DEG_PER_S: the right-hand vial swings 60+ deg to the rack, and at the
+    # default 1.5 s the upright vial was lost during the carry that followed (2 of 18, 2026-11-30).
+    tcp_xy, _ = reader.tcp_pose_w()
+    d_az = abs(math.degrees(math.atan2(slot_w[1], slot_w[0]) - math.atan2(float(tcp_xy[1]), float(tcp_xy[0]))))
+    log["pan"] = yield from mo.pan_to_azimuth(reader, slot_w[:2], duration_s=max(1.5, d_az / PAN_DEG_PER_S))
     _, keep_q = reader.tcp_pose_w()
     log["carry"] = yield from mo.move_ee_planned(reader, ik, carry_p, np.asarray(keep_q, dtype=float), duration_s=2.5, max_pos_err_m=0.03, max_rot_err_deg=25.0, settle_timeout_s=3.0, pos_tol_m=0.01, axis_tol_deg=15.0, path_speed_mps=0.06)
     in_hand("carry")
@@ -349,7 +603,7 @@ def place_in_rack(reader: SceneReader, ik: mo.IKSolver, slot: int | None = None,
         v, _ = vial_now()
         dz = (bottom_z + hang) - v.centre[2]
         aim_p = aim_p + np.array([0.0, 0.0, dz])
-        log[label] = yield from mo.move_ee(reader, ik, aim_p, place_q, timeout_s=5.0, pos_tol_m=tol, axis_tol_deg=8.0, path_speed_mps=speed)
+        log[label] = yield from mo.move_ee(reader, ik, aim_p, place_q, timeout_s=5.0, pos_tol_m=tol, axis_tol_deg=6.0, path_speed_mps=speed)
         for k in range(3):
             v, off = vial_now()
             log[f"{label}_aim_{k}_offset_m"] = off
@@ -358,6 +612,16 @@ def place_in_rack(reader: SceneReader, ik: mo.IKSolver, slot: int | None = None,
             aim_p = aim_p + np.array([slot_w[0] - v.centre[0], slot_w[1] - v.centre[1], 0.0])
             log[f"{label}_aim_{k}"] = yield from mo.move_ee(reader, ik, aim_p, place_q, timeout_s=3.0, pos_tol_m=0.003, axis_tol_deg=6.0, path_speed_mps=0.04)
 
+    if cap_up and LEAN_DEG:
+        # Lean the held vial towards the rail it will rest on (see LEAN_DEG) before lowering it.
+        log["lean_deg"] = _lean_for_slot(snap, slot_w)
+        place_q = _pitched_about_hinge(place_q, log["lean_deg"])
+        log["lean"] = yield from mo.move_ee(reader, ik, aim_p, place_q, timeout_s=3.0, pos_tol_m=0.008, axis_tol_deg=6.0, path_speed_mps=0.04)
+        v, _ = vial_now()
+        in_hand("lean")
+        log["tilt_leaning_deg"] = v.tilt_deg
+        if held not in reader.contact_vials() or v.centre[2] < 0.055:
+            return {"success": False, "reason": "vial lost while leaning it over the slot", **log}
     yield from descend_vial_to(slot_w[2] + 0.015, "lower", 0.08, 0.005)
     v, off = vial_now()
     log["tilt_above_entry_deg"] = v.tilt_deg
@@ -384,13 +648,38 @@ def place_in_rack(reader: SceneReader, ik: mo.IKSolver, slot: int | None = None,
         why = f"{off * 100:.1f} cm off the slot" if off > RELEASE_MAX_OFFSET_M else f"{v.tilt_deg:.0f} deg from vertical"
         return {"success": False, "reason": f"vial {why} after lowering (arm reach); still held -- try a nearer slot", **log}
     # Open slowly: a quick jaw swing flicks the standing vial over (the cage has no hole walls to catch it).
-    log["release"] = yield from mo.gripper(reader, mo.JAW_OPEN_RAD, duration_s=2.0, settle_s=0.3)
-    yield from mo.hold(reader, int(1.0 * mo.STEP_HZ))
+    # Open only as far as the pre-grasp opening: the tool is horizontal here with the fingers at the
+    # height of the vial's upper body, so a 60 deg (10 cm) opening swings the jaw tip 7.7 cm sideways,
+    # through the neighbouring slot and its vial.
+    log["release"] = yield from mo.gripper(reader, math.radians(PREGRASP_OPEN_DEG), duration_s=2.0, settle_s=0.3)
+    yield from mo.hold(reader, int(1.0 * mo.STEP_HZ), keep_pinch=False)
     v, _ = vial_now()
     log["tilt_after_release_deg"] = v.tilt_deg  # before the retreat: tells a flick on release from a knock on the way out
-    retreat_p = lower_p + np.array([0.0, 0.0, 0.08])
-    log["retreat"] = yield from mo.move_ee(reader, ik, retreat_p, place_q, timeout_s=3.0, pos_tol_m=0.015, axis_tol_deg=30.0)
-    yield from mo.hold(reader, int(0.7 * mo.STEP_HZ))
+    # Leave without touching the vial. In the hold the vial rests against the FIXED finger (gripper
+    # -x) and sits halfway up the fingers; rising straight away dragged it over (traced 2026-11-30:
+    # 2 N on the finger during the rise, tilt 8 -> 20 deg, and the 30 deg orientation slack let the
+    # fingers sweep). So: 1.2 cm away from the vial along -x, 6 cm back along the tool axis so the
+    # fingertips pass the vial, then up -- orientation held throughout.
+    _, q_rel = reader.tcp_pose_w()
+    R_rel = geo.quat_to_matrix([float(x) for x in q_rel])
+    clear_p = lower_p - 0.012 * R_rel[:, 0]
+    log["clear"] = yield from mo.move_ee(reader, ik, clear_p, place_q, timeout_s=3.0, pos_tol_m=0.004, axis_tol_deg=6.0, path_speed_mps=0.03, keep_pinch=False)
+    v, _ = vial_now()
+    log["tilt_after_clear_deg"] = v.tilt_deg
+    # Then straight up, orientation held: the fixed finger is now clear of the cap lip (1.5 mm) it
+    # would otherwise catch on the way up. Backing out along the tool axis first was tried and knocked
+    # the vial (2026-11-30: the 6 cm servo move wandered 2-3 cm at this reach).
+    retreat_p = clear_p + np.array([0.0, 0.0, 0.08])
+    log["retreat"] = yield from mo.move_ee(reader, ik, retreat_p, place_q, timeout_s=3.0, pos_tol_m=0.015, axis_tol_deg=8.0, path_speed_mps=0.06, keep_pinch=False)
+    tcp_after, _ = reader.tcp_pose_w()
+    if float(tcp_after[2] - lower_p[2]) < 0.03:
+        # Over the near slot the arm is folded against its wrist and elbow limits and the servo
+        # cannot rise. Pitch the shoulder back instead: all the pitch axes are parallel to the hinge,
+        # so the fingers swing up and back without turning about the vial.
+        q_t = reader.last_targets.detach().cpu().numpy().copy()
+        q_t[1] -= math.radians(20.0)
+        log["retreat_shoulder"] = yield from mo.move_joints(reader, q_t, duration_s=1.5, keep_pinch=False)
+    yield from mo.hold(reader, int(0.7 * mo.STEP_HZ), keep_pinch=False)
     v, _ = vial_now()
     return {
         "success": bool(v.placed and held not in reader.contact_vials()),

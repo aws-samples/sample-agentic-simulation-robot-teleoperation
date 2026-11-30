@@ -33,6 +33,11 @@ JAW_CLOSED_RAD = math.radians(-8.0)
 #: squeeze: at 8-12 deg the jaw kept closing through the vial over 1.5 s (stall -0.5 deg -> -12 deg)
 #: and squeezed it out of the fingers mid-lift (traced 2026-11-28); 4 deg lost 4 of 6, 2 deg held.
 SQUEEZE_DEG = float(__import__("os").environ.get("SIMTELEOP_SQUEEZE_DEG", "2"))
+#: Jaw/vial contact force (N) at which a closing jaw stops advancing (see gripper()).
+GRASP_FORCE_N = float(__import__("os").environ.get("SIMTELEOP_GRASP_FORCE_N", "8"))
+#: Below this pinch force the jaw target is nudged closed while a vial is held (see _hold_pinch()).
+HOLD_FORCE_N = float(__import__("os").environ.get("SIMTELEOP_HOLD_FORCE_N", "4"))
+PINCH_STEP_DEG = 0.15
 #: How far a commanded joint target may lead the measured joint during an IK move (see move_ee).
 MAX_TARGET_LEAD_RAD = math.radians(20.0)
 
@@ -41,24 +46,58 @@ def _t(reader: SceneReader, values) -> torch.Tensor:
     return torch.as_tensor(np.asarray(values, dtype=np.float32), device=reader.env.device)
 
 
-def hold(reader: SceneReader, steps: int) -> Motion:
-    """Keep the current targets for ``steps`` steps (settling)."""
+def hold(reader: SceneReader, steps: int, keep_pinch: bool = True) -> Motion:
+    """Keep the current targets for ``steps`` steps (settling); the pinch is kept up while holding."""
     targets = reader.last_targets.clone()
     for _ in range(steps):
+        if keep_pinch:
+            targets[5] = _hold_pinch(reader, float(targets[5]))
         yield targets
     return {"held_steps": steps}
 
+def _hold_pinch(reader: SceneReader, jaw_target: float) -> float:
+    """Keep a held vial pinched while the arm moves.
 
-def move_joints(reader: SceneReader, goal_rad, duration_s: float = 2.0, settle_s: float = 0.4, tol_rad: float = 0.03) -> Motion:
+    Newton's soft jaw/vial contact relaxes as the arm reorients: traced 2026-11-29, the pinch force
+    fell from 7 N to 0 over 1.5 s with the jaw target frozen, and the vial slid out while being
+    stood up (7 of 16 lifts). When a vial is in contact and the force is below ``HOLD_FORCE_N``,
+    the jaw target advances by a small step per sim step (closing), bounded by the joint limit, and
+    backs off a little above ``GRASP_FORCE_N`` so the pinch never becomes the crushing squeeze that
+    pushed the vial out before. Returns the new jaw target; unchanged when nothing is held.
+    """
+    if not reader.contact_vials(force_threshold_n=0.3) and reader.contact_force_max() <= 0.3:
+        return jaw_target
+    f = reader.contact_force_max()
+    lo5 = geo.joint_limits_rad()[0][5]
+    if f < HOLD_FORCE_N:
+        return max(lo5, jaw_target - math.radians(PINCH_STEP_DEG))
+    if f > 2.0 * GRASP_FORCE_N:
+        return jaw_target + math.radians(PINCH_STEP_DEG)
+    return jaw_target
+
+
+def move_joints(reader: SceneReader, goal_rad, duration_s: float = 2.0, settle_s: float = 0.4, tol_rad: float = 0.03, keep_pinch: bool = True) -> Motion:
     """Linear interpolation of all six joints from the current targets to ``goal_rad``."""
     goal = geo.clamp_joints(goal_rad)
     start = reader.last_targets.detach().cpu().numpy()
     n = max(1, int(duration_s * STEP_HZ))
+    # The jaw follows the pinch hold (not the interpolation) while a vial is held, so a joint-space
+    # move with the vial in hand cannot open the fingers; callers that want to move the jaw use gripper().
+    jaw = float(start[5])
+    holding = keep_pinch and bool(reader.contact_vials(force_threshold_n=0.3))
     for i in range(1, n + 1):
         a = i / n
-        yield _t(reader, start + a * (goal - start))
+        t = start + a * (goal - start)
+        if holding:
+            jaw = _hold_pinch(reader, jaw)
+            t[5] = jaw
+        yield _t(reader, t)
     for _ in range(int(settle_s * STEP_HZ)):
-        yield _t(reader, goal)
+        t = goal.copy()
+        if holding:
+            jaw = _hold_pinch(reader, jaw)
+            t[5] = jaw
+        yield _t(reader, t)
     q = reader.joints().detach().cpu().numpy()
     err = np.abs(q - goal)
     return {
@@ -71,31 +110,38 @@ def move_joints(reader: SceneReader, goal_rad, duration_s: float = 2.0, settle_s
 
 def gripper(reader: SceneReader, opening_rad: float, duration_s: float = 0.8, settle_s: float = 0.5) -> Motion:
     """Drive only the jaw. The verdict says whether it stalled (contact) short of the target."""
-    goal = float(np.clip(opening_rad, geo.joint_limits_rad()[0][5], geo.joint_limits_rad()[1][5]))
+    # Closing stops on contact FORCE. Measured 2026-11-29 on the 20 g vial (Newton, friction 3.0):
+    # the fingertips meet the 29 mm vial at a jaw angle near 0 deg with 17 N of pinch; the old fixed
+    # target (-8 deg, fingertip gap 16 mm) then squeezed the soft contact through the vial -- force
+    # fell to 6 N, the tips ended above the axis, and the vial popped out in the lift. So the target
+    # advances in small steps and freezes once the jaw/vial force exceeds GRASP_FORCE_N, plus a small
+    # extra angle (SQUEEZE_DEG) to keep the pinch under load. Opening is unchanged.
+    lo5, hi5 = geo.joint_limits_rad()[0][5], geo.joint_limits_rad()[1][5]
+    goal = float(np.clip(opening_rad, lo5, hi5))
     targets = reader.last_targets.clone()
     start = float(targets[5])
+    closing = goal < start
     n = max(1, int(duration_s * STEP_HZ))
+    stall_at = None
     for i in range(1, n + 1):
         targets[5] = start + (goal - start) * i / n
         yield targets.clone()
+        if closing and i % 3 == 0 and reader.contact_force_max() > GRASP_FORCE_N:
+            stall_at = float(reader.joints()[5])
+            break
+    if stall_at is not None:
+        targets[5] = max(lo5, stall_at - math.radians(SQUEEZE_DEG))
     history = []
     for _ in range(int(settle_s * STEP_HZ)):
         yield targets.clone()
         history.append(float(reader.joints()[5]))
     final = history[-1] if history else float(reader.joints()[5])
-    stalled = abs(final - goal) > math.radians(2.0) and (len(history) < 2 or abs(history[-1] - history[-2]) < math.radians(0.2))
-    if stalled and goal < final:
-        # Closing on an object: hold a light squeeze (4 deg past the stall) rather than the full
-        # closed target. The jaw actuator's full squeeze reacts through the soft wrist joints
-        # (Wrist_Roll stiffness 7, Wrist_Pitch 12) and deflects the tool; measured 2026-09-29: the
-        # lift after a hard squeeze folded the arm (27 deg orientation error, 4 cm position error).
-        targets[5] = final - math.radians(SQUEEZE_DEG)
-        for _ in range(int(0.2 * STEP_HZ)):
-            yield targets.clone()
+    stalled = stall_at is not None or (abs(final - goal) > math.radians(2.0) and (len(history) < 2 or abs(history[-1] - history[-2]) < math.radians(0.2)))
     return {
         "target_rad": goal,
         "jaw_rad": final,
         "stalled": bool(stalled),
+        "stopped_on_force_n": round(reader.contact_force_max(), 2) if stall_at is not None else None,
         "contact_vials": reader.contact_vials(),
     }
 
@@ -151,8 +197,13 @@ def move_ee(
     max_step_rad: float = 0.03,
     path_speed_mps: float = 0.12,
     rot_weight: float | None = None,
+    keep_pinch: bool = True,
 ) -> Motion:
     """Servo the gripper to a world pose with differential IK, one small joint step per sim step.
+
+    ``keep_pinch=False`` leaves the jaw target alone: after a release the vial may still lean on a
+    finger with more than the hold's 0.3 N, and the pinch hold would close the jaw on it again
+    (2026-11-30: 3 of 18 placed vials still in the jaw after the retreat, 3 more knocked to 26-32 deg).
 
     Ends when the position residual is under ``pos_tol_m`` and the tool axis within
     ``axis_tol_deg`` of the target's, or at the timeout. The verdict carries both residuals; with a
@@ -203,6 +254,8 @@ def move_ee(
         # vial against the rack) does not wind the torque up without limit.
         lead = np.clip(targets[:5].detach().cpu().numpy() + delta - q_now[:5], -MAX_TARGET_LEAD_RAD, MAX_TARGET_LEAD_RAD)
         targets[:5] = _t(reader, np.clip(q_now[:5] + lead, lo[:5], hi[:5]))
+        if keep_pinch:
+            targets[5] = _hold_pinch(reader, float(targets[5]))
         yield targets
         tcp_p, _ = reader.tcp_pose_w()
         pos_err = float(np.linalg.norm(tcp_p - tcp_target_w))

@@ -66,6 +66,7 @@ OPS = (
     "ping",
     "state",
     "bodies",
+    "contact_force",
     "frame",
     "reset",
     "move_joints",

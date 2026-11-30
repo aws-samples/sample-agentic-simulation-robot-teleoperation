@@ -309,6 +309,10 @@ def top_down_grasp_pose(p_vial: Sequence[float], q_vial: Sequence[float], hover_
     axis = vial_axis_world(q_vial)
     if np.dot(axis, radial) < 0:
         axis = -axis  # +y (bulk) away from the base
+    # The pivot must lie along the vial: with a top-down approach the only alternative (pivot across
+    # the vial) closes the fingers along the cylinder's length, where there is nothing to pinch
+    # (tried 2026-11-29: the jaw shut 2 cm beside the vial). The two-contact pinch is a free hinge
+    # about the gripper's x axis; the stand-up in primitives.py avoids rotating about it.
     q = tool_orientation(approach, c, tool_axis, pivot_pref=axis)
     return target, q
 
