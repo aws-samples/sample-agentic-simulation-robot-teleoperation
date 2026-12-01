@@ -126,7 +126,9 @@ Two tuning days on Newton. Each row is one 18-episode scripted batch (six seeds 
 | 11-28 | vial jitter fixed, vials in reach | 12/18 | 2/18 |
 | 11-28 | + global IK, planned moves, finger friction 3.0 | 11/18 | 5/18 |
 | 11-28 | + squeeze 2° (was 12°) | 10–11/18 | 8–10/18 |
-| 11-28 | + one retry on a lift loss | 13/18 | **11/18** |
+| 11-28 | + one retry on a lift loss | 13/18 | 11/18 |
+| 11-29 | vial mass corrected 0.083 → 0.020 kg, same constants | 6/18 | 6/18 |
+| 11-30 | retune for 20 g (section below) | 17/18 | **13/18** |
 
 Agent (GPT-6 Astra over Bedrock, recording on): 2 of 2 completed episodes succeeded by ground truth
 (161 s / 18 tool calls and 223 s / 23 calls, three and four `pick_vial` attempts respectively).
@@ -239,6 +241,14 @@ What each step fixed:
    The gripper then moves 1.2 cm away from the vial along −x (the vial rests on the fixed finger,
    whose rise would catch the 1.5 mm cap lip) and rises; over the near slot the arm is folded at
    the wrist and elbow limits and cannot servo up, so it pitches the shoulder back 20° instead.
+
+Agent run at 20 g (GPT-6 Astra over Bedrock, recording on, seeds 1000–1009, 2026-11-30): **9 of 10
+episodes succeeded by ground truth** (vial seated and ≤ 26° from vertical after the episode). 92–168 s
+and 9–19 tool calls per episode; every `place_in_rack` call succeeded (10/10); `pick_vial` needed 1–3
+attempts (16 calls for 10 picks; the misses were *jaw closed without touching the vial* on vial_2 in
+seeds 1003–1005, 1008–1009, and the agent went on to another vial). The one failure (seed 1003) was
+placed in the rack but leaned past 26° at the end-of-episode check. Dataset: `datasets/agent_20g/`
+in the stack bucket (10 episodes, 24 202 frames at 30 fps, two cameras, LeRobot v3).
 
 Why the vial still leans 7–24° when "placed": its bottom is a dome, so it cannot stand on the plate
 by itself; it rolls until it leans on a top rail. Released at the near slot it leans on the near
