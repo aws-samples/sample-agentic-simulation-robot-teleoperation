@@ -19,18 +19,21 @@ policy names the principals (comma-separated or a JSON list). `-c allowAccountRo
 trusts every principal in the account instead — only for an account nobody else uses.
 
 Context knobs (`-c key=value` or `cdk.json`): `instanceType` (default `g7e.4xlarge`; `g6e.4xlarge`
-for Ada), `availabilityZone` (retry a capacity shortage), `rootVolumeGb` (400), `amiId`,
-`amiNameFilter` (pinned to the 20260623 DLAMI build, the last with the NVIDIA 580 driver; see
-`VERSIONS.md`), `dcvAllowedCidr`, `operatorPrincipalArns`, `workshopCommit`, `agentModelId`,
-`enableAgentBedrock`, `retainDataOnDestroy`, `allowAccountRootOperator`.
+for Ada), `availabilityZone` (retry a capacity shortage), `rootVolumeGb` (200), `amiId`,
+`amiNameFilter` (default: the latest `Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04) *`
+— no driver pin any more, because kit-less Isaac Lab 3.0 runs on the AMI's current driver),
+`dcvAllowedCidr`, `operatorPrincipalArns`, `tutorialRepo` and `tutorialCommit` (NVIDIA's
+[IsaacLabTutorial](https://github.com/isaac-sim/IsaacLabTutorial) and the commit the box checks out;
+see `VERSIONS.md`), `agentModelId`, `enableAgentBedrock`, `retainDataOnDestroy`,
+`allowAccountRootOperator`.
 
 The instance role is prefix-scoped on the bucket: read on `code/` (what user data executes at boot),
 read/write on `datasets/`, `runs/`, `tmp/`; the bucket is versioned. `scripts/push-code` uploads code
 with the caller's own credentials, not the instance's.
 
-Typical timings on a `g6e.4xlarge`: `cdk deploy` under 5 minutes, first boot 16–60 minutes to "the
-platform is ready" (the simulator image build dominates), the first `simteleop-up` about 3 minutes
-(shader compilation), an agent episode about 3 minutes.
+Typical timings on a `g6e.4xlarge`: `cdk deploy` under 5 minutes, first boot about 12 minutes to
+"the platform is ready" (the simulator virtualenv build dominates: ~4 minutes and ~8 GB of wheels),
+`simteleop-up` about 1.5–2 minutes to "ready", an agent episode about 3 minutes.
 
 ## First boot
 
@@ -40,26 +43,38 @@ platform is ready" (the simulator image build dominates), the first `simteleop-u
 | Step | Does | Time |
 |---|---|---|
 | 10_system | packages, desktop for DCV, limits, `/home/ubuntu/simteleop` | 3 min |
-| 20_dcv, 25_dcv_permissions | NICE DCV server, virtual session `simteleop`, xauth readable for the container, boot-time recreation unit | 2 min |
-| 30_docker_gpu | Docker + NVIDIA container toolkit, GPU passthrough test | 1 min |
+| 20_dcv, 25_dcv_permissions | NICE DCV server, virtual session `simteleop`, xauth readable by the env server, boot-time recreation unit (also installed as `simteleop-fix-display`) | 2 min |
 | 40_operator_commands | `simteleop-*` on PATH | — |
-| 50_workshop_checkout | clone the workshop at the pinned commit | 1 min (300 MB) |
-| 60_sim_image | `docker build` the workshop's sim image + our layer (public NGC base) | 30–40 min |
+| 50_tutorial_checkout | clone NVIDIA's Isaac Lab Tutorial at the pinned commit and pull its Git LFS assets (the vial / rack / desk USDs); installs `git-lfs` if the AMI lacks it | 1 min |
+| 60_sim_venv | the tutorial's own locked `uv` project (Isaac Lab 3.0.0, Python 3.12, torch cu130, standalone PhysX + RTX), the matched `ovphysx`/`ovrtx`/`ovstage` trio, our `common`/`sim` packages and LeRobot, in `/home/ubuntu/simteleop/tutorial/.venv` | 4 min (~8 GB) |
 | 70_agent_venv | Strands + boto3 + our agent package in `/home/ubuntu/simteleop/agent-venv` | 1 min |
 
-Re-run after fixing a step: `sudo bash /opt/simteleop/code/bootstrap/00_bootstrap.sh`. Rebuild the image:
-`FORCE=1 sudo simteleop-build-image`.
+Re-run after fixing a step: `sudo bash /opt/simteleop/code/bootstrap/00_bootstrap.sh`. Rebuild the
+simulator virtualenv from scratch: `FORCE=1 sudo simteleop-build-sim`.
 
 ## Updating the code on a running box
 
 From the repository root, with credentials for the account: `scripts/push-code`. It syncs `common/
 sim/ agent/ docs/` and `infrastructure/assets/{bin,bootstrap}` to `s3://<bucket>/code/` (the same
 layout the first boot pulls), syncs them onto the box, reinstalls the agent package into its venv,
-refreshes the `simteleop-*` commands and restarts the env server. The sim container mounts
-`/opt/simteleop/code` over the image's copy (`simteleop-up` default; `--image-code` to run the baked
-copy), so sim-side changes need no image rebuild. Rebuild the image only when the workshop pin or the
-sim Dockerfile layer changes: `FORCE=1 sudo simteleop-build-image`. `cdk deploy` uploads the same
-code as part of the stack (the `Code*` bucket deployments).
+refreshes the `simteleop-*` commands and restarts the env server. `simteleop-up` runs the synced
+sources from `/opt/simteleop/code` on `PYTHONPATH` by default, which shadows the copy installed in
+the simulator virtualenv, so sim-side changes need no rebuild; `simteleop-up --installed-code` runs
+the baked copy instead. Rebuild the virtualenv only when the tutorial pin or the simulator's
+dependencies change: `FORCE=1 sudo simteleop-build-sim`. `cdk deploy` uploads the same code as part
+of the stack (the `Code*` bucket deployments).
+
+## First boot never comes online
+
+If the instance never reaches SSM (`scripts/remote --outputs` resolves it, but no command runs and
+the instance never shows as `Online` in Systems Manager), check whether the account has **VPC Block
+Public Access** in `block-ingress` mode. In that mode an instance with a public IP gets no egress
+through the internet gateway at all: the console log shows `SSM Agent unable to acquire credentials
+... dial tcp ...:443: i/o timeout`, the bootstrap hangs on its first `aws s3 sync`, and Reachability
+Analyzer reports `VPC_BLOCK_PUBLIC_ACCESS_ENABLED`. The fix is a VPC BPA **exclusion** on this
+stack's VPC with `allow-bidirectional` (`allow-egress` alone does not unblock it); the security
+group keeps its no-inbound posture. The stack does not create the exclusion, because VPC BPA is an
+account-level setting.
 
 ## Cost
 

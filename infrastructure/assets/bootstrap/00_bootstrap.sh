@@ -21,23 +21,22 @@ step () {
 
 step 10_system
 step 20_dcv
-step 30_docker_gpu
 step 40_operator_commands
-step 50_workshop_checkout
-# The image build pulls ~20 GB from nvcr.io and takes 30-40 minutes. Not fatal: the box is useful
-# (DCV, docker, commands) even if this has to be retried with `simteleop-build-image`.
-echo "== 60_sim_image"
-if bash "$HERE/60_sim_image.sh"; then touch "$MARK/60_sim_image.done"; else echo "!! 60_sim_image did not complete -- run: sudo simteleop-build-image" >&2; fi
+step 50_tutorial_checkout
+# The venv build downloads ~8 GB of wheels (5-10 minutes). Not fatal: the box is useful (DCV,
+# commands) even if this has to be retried with `simteleop-build-sim`.
+echo "== 60_sim_venv"
+if bash "$HERE/60_sim_venv.sh"; then touch "$MARK/60_sim_venv.done"; else echo "!! 60_sim_venv did not complete -- run: sudo simteleop-build-sim" >&2; fi
 step 70_agent_venv
 
 echo
 echo "================================================================"
-if [ -f "$MARK/60_sim_image.done" ]; then
+if [ -f "$MARK/60_sim_venv.done" ]; then
     echo " bootstrap complete -- the platform is ready"
-    echo "   simteleop-up            start the simulator + env server (add --gui for the DCV window)"
+    echo "   simteleop-up            start the env server (add --gui for the viewer on the DCV desktop)"
     echo "   simteleop-status        is it alive?"
     echo "   simteleop-agent --check preflight; then: simteleop-agent --episodes 5"
 else
-    echo " bootstrap complete EXCEPT the simulator image; run: sudo simteleop-build-image"
+    echo " bootstrap complete EXCEPT the simulator venv; run: sudo simteleop-build-sim"
 fi
 echo "================================================================"

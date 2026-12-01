@@ -6,7 +6,7 @@
 #
 # The box runs the sim package from /opt/simteleop/code (simteleop-up mounts it over the image's copy),
 # so sim/common changes take effect on the next simteleop-up; the agent package is reinstalled into
-# its venv here. The simulator image itself is rebuilt only by `sudo simteleop-build-image` (FORCE=1).
+# its venv here. The simulator venv itself is rebuilt only by `sudo simteleop-build-sim` (FORCE=1).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 STACK=${SIMTELEOP_STACK:-SimTeleopPlatform}
@@ -24,12 +24,15 @@ RESTART='simteleop-down >/dev/null 2>&1 || true; sleep 2; systemctl reset-failed
 
 SIMTELEOP_TIMEOUT=900 "$(dirname "$0")/remote" bash -c "
 set -e
-sudo aws s3 sync --only-show-errors --delete --exclude '*__pycache__*' s3://$BUCKET/code/common/ /opt/simteleop/code/common/
-sudo aws s3 sync --only-show-errors --delete --exclude '*__pycache__*' s3://$BUCKET/code/sim/ /opt/simteleop/code/sim/
-sudo aws s3 sync --only-show-errors --delete --exclude '*__pycache__*' s3://$BUCKET/code/agent/ /opt/simteleop/code/agent/
-sudo aws s3 sync --only-show-errors s3://$BUCKET/code/docs/ /opt/simteleop/code/docs/
-sudo aws s3 sync --only-show-errors s3://$BUCKET/code/bin/ /opt/simteleop/code/bin/
-sudo aws s3 sync --only-show-errors s3://$BUCKET/code/bootstrap/ /opt/simteleop/code/bootstrap/
+# --exact-timestamps: without it a same-size object is skipped when the local copy's mtime (its
+# download time) is newer than the object's, so a one-character edit of a constant never reached
+# the box and two test rounds ran stale code (2026-11-28).
+sudo aws s3 sync --only-show-errors --exact-timestamps --delete --exclude '*__pycache__*' s3://$BUCKET/code/common/ /opt/simteleop/code/common/
+sudo aws s3 sync --only-show-errors --exact-timestamps --delete --exclude '*__pycache__*' s3://$BUCKET/code/sim/ /opt/simteleop/code/sim/
+sudo aws s3 sync --only-show-errors --exact-timestamps --delete --exclude '*__pycache__*' s3://$BUCKET/code/agent/ /opt/simteleop/code/agent/
+sudo aws s3 sync --only-show-errors --exact-timestamps s3://$BUCKET/code/docs/ /opt/simteleop/code/docs/
+sudo aws s3 sync --only-show-errors --exact-timestamps s3://$BUCKET/code/bin/ /opt/simteleop/code/bin/
+sudo aws s3 sync --only-show-errors --exact-timestamps s3://$BUCKET/code/bootstrap/ /opt/simteleop/code/bootstrap/
 sudo chmod +x /opt/simteleop/code/bootstrap/*.sh /opt/simteleop/code/bin/*
 sudo bash /opt/simteleop/code/bootstrap/40_operator_commands.sh >/dev/null 2>&1
 # setuptools writes *.egg-info into the source tree and /opt/simteleop/code is root-owned (the bootstrap

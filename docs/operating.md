@@ -1,8 +1,8 @@
 # Operating the platform
 
 Everything runs on the GPU instance. From your workstation you drive it over AWS Systems Manager
-(SSM) with three scripts; on the instance, a handful of `simteleop-*` commands wrap the container,
-the environment server and the agent. This page is the reference for both, for the agent's command
+(SSM) with three scripts; on the instance, a handful of `simteleop-*` commands wrap the simulator
+virtualenv, the environment server and the agent. This page is the reference for both, for the agent's command
 line and knobs, for the scripted (no-agent) path, and for what the platform writes.
 
 ## Contents
@@ -32,7 +32,7 @@ target an instance that the stack did not create.
 
 Interactive shell: `aws ssm start-session --target <InstanceId>` (the `SsmSessionCommand` output).
 Desktop: the `DcvUrl` output, user `ubuntu` (set a password once with `sudo passwd ubuntu`), then
-`simteleop-up --gui` to put the Isaac Sim window on it.
+`simteleop-up --gui` to put the simulator's OpenGL viewer window on it.
 
 ## On the instance
 
@@ -41,15 +41,23 @@ The commands live in `/usr/local/bin` (source: `infrastructure/assets/bin`) and 
 
 | Command | Does |
 |---|---|
-| `simteleop-up [--gui] [--no-record] [--task T] [--dataset NAME] [--image-code]` | start the simulator container and the environment server, headless by default; records to `datasets/<NAME>` (default `agent_vials_to_rack`); `--gui` shows the Isaac Sim window on the DCV desktop; the code is mounted from `/opt/simteleop/code` unless `--image-code` |
-| `simteleop-status` | container state, environment server step and busy flag, tool axis, vials and slots, recording status |
+| `simteleop-up [--gui] [--no-record] [--physics physx] [--installed-code] [--task T] [--dataset NAME] [--seed N]` | start the environment server as a detached process in the simulator virtualenv, headless by default; records to `datasets/<NAME>` (default `agent_vials_to_rack`); `--gui` puts the OpenGL viewer on the DCV desktop; the sources come from `/opt/simteleop/code` unless `--installed-code` |
+| `simteleop-status` | process liveness (pid, uptime), environment server step and busy flag, tool axis, vials and slots, recording status |
 | `simteleop-agent [--check] ["task"] [--episodes N --out DIR] [--model ID] [--wall S]` | the agent (next section) |
 | `simteleop-publish <dataset> [runs-dir]` | sync the dataset (and run logs) to the stack's bucket |
-| `simteleop-down` | stop the container (waits for the recorder's write queue) |
-| `simteleop-build-image`, `simteleop-fix-display` | rebuild the simulator image (`FORCE=1`), repair the DCV X authority |
+| `simteleop-down` | ask the environment server to shut down over TCP (it flushes pending episode writes), then stop the process |
+| `simteleop-build-sim`, `simteleop-fix-display` | rebuild the simulator virtualenv (`FORCE=1` to discard the existing one), repair the DCV X authority |
 
-The first `simteleop-up` after a boot takes a few minutes (shader compilation); later ones about a
-minute.
+`simteleop-up` reaches "ready" in about 1.5–2 minutes (scene build and the first render) and prints
+the step rate; the server logs to `/home/ubuntu/simteleop/logs/env_server.log` and keeps its pid in
+`/home/ubuntu/simteleop/run/env_server.pid`, which is what `simteleop-status` and `simteleop-down`
+read. There is one environment server per box.
+
+Physics: `newton_mjwarp` (the default) or `--physics physx` for standalone PhysX, which is closer to
+the PhysX the primitives were first tuned on. Newton is much faster — measured on an L40S
+(`g6e.4xlarge`, 2026-11-27): 78 env steps/s with both cameras rendering and 594 without, against 28
+and 42 for standalone PhysX. The server's step loop holds its 60 Hz target on Newton; the two
+cameras render at 30 Hz.
 
 ## Running the agent
 
@@ -88,9 +96,20 @@ commands):
 |---|---|---|
 | `SIMTELEOP_AGENT_MODEL` | `global.openai.gpt-6-astra` (from the `agentModelId` context key) | Bedrock model id; Anthropic ids skip the image-hoisting wrapper |
 | `SIMTELEOP_WALL_S` | 900 | per-episode wall-clock budget |
-| `SIMTELEOP_GRASP_TILT_DEG` | 35 | grasp approach tilt (reach at the far vials) |
-| `SIMTELEOP_REGRIP_TILT_DEG` | 12 | tilt the jaw is turned to around the vial on the mat before lifting (what makes the cap-up hold reachable) |
-| `SIMTELEOP_RELEASE_MAX_TILT_DEG` | 15 | the place primitive refuses to let go of a vial tilted more than this |
+| `SIMTELEOP_GRASP_TILT_DEG` | 15 | grasp approach tilt from vertical (35 on the old workshop asset) |
+| `SIMTELEOP_GRASP_ALONG_M` | 0.03 | pinch this far from the vial centre towards the cap; the cap shoulder stops the slide on Newton (0.04 lands on the cap) |
+| `SIMTELEOP_GRASP_DEPTH_M` | 0.005 | TCP height above the vial centre at the grasp |
+| `SIMTELEOP_PREGRASP_OPEN_DEG` | 22 | jaw opening before the descent and at the release (60° sweeps the neighbouring vial) |
+| `SIMTELEOP_GRASP_FORCE_N` | 8 | the close stops at this jaw/vial contact force (+ the squeeze) |
+| `SIMTELEOP_SQUEEZE_DEG` | 2 | jaw squeeze past the stall; more than 4° pushes the vial out on Newton's soft contacts |
+| `SIMTELEOP_UPRIGHT_SPEED_MPS` | 0.04 | path speed of the roll / pitch / roll stand-up after the lift |
+| `SIMTELEOP_PAN_DEG_PER_S` | 20 | fastest pan with a vial held upright |
+| `SIMTELEOP_SLOT_MIN_MARGIN_DEG` | 0 | 0 = nearest free slot; > 0 prefers the slot whose hold posture keeps the joints this far from their limits |
+| `SIMTELEOP_LEAN_DEG` | 0 | lean the vial towards the rail before lowering (tried 5–7, worse) |
+| `SIMTELEOP_FINGER_MU` | 3.0 | finger/vial friction on Newton (0 = the tutorial's 0.7) |
+| `SIMTELEOP_INSERT_DEPTH_M` | 0.0585 | vial bottom below the rim at release (= resting on the rack plate) |
+| `SIMTELEOP_REGRIP_TILT_DEG` | 15 (= grasp tilt: regrip off) | set below the grasp tilt to turn the jaw around the vial on the mat before lifting; it lost the vial on Newton |
+| `SIMTELEOP_RELEASE_MAX_TILT_DEG` | 20 | the place primitive refuses to let go of a vial tilted more than this |
 | `SIMTELEOP_TOOL_AXIS`, `SIMTELEOP_TCP_OFFSET` | `-z`, `0.01,0.01,-0.09` | gripper geometry (another embodiment) |
 | `SIMTELEOP_ENV_HOST`, `SIMTELEOP_ENV_PORT` | `127.0.0.1`, `7010` | where the agent finds the environment server |
 
@@ -160,11 +179,13 @@ of a second run on the same dataset is `episode_000001.json`. The run's `wall_se
 agent's thinking before `recording('start')` and after `stop`; the manifest's covers the recording.
 
 `simteleop-publish` syncs both to `s3://<ExchangeBucketName>/datasets/<name>/` and
-`runs/<name>-<stamp>/`; `scripts/pull-results` brings them to `./outputs/`. The videos are AV1 (the
-workshop's encoder); `ffmpeg` and VLC play them, many OpenCV builds do not.
+`runs/<name>-<stamp>/`; `scripts/pull-results` brings them to `./outputs/`. The videos are mp4,
+written by LeRobot's streaming encoder (`ffmpeg` on the box) as each episode is saved; `meta/info.json`
+records the codec if a player refuses them. The episode metadata parquet is written when the
+environment server shuts down, so `simteleop-down` before pulling a dataset.
 
 ```python
-from lerobot.datasets.lerobot_dataset import LeRobotDataset       # a LeRobot with v3.0 dataset support (the workshop pins one)
+from lerobot.datasets.lerobot_dataset import LeRobotDataset       # LeRobot v0.7.0, what 60_sim_venv installs on the box
 ds = LeRobotDataset("local/agent_vials_to_rack", root="outputs/datasets/agent_vials_to_rack")
 ```
 
@@ -175,6 +196,6 @@ ds = LeRobotDataset("local/agent_vials_to_rack", root="outputs/datasets/agent_vi
 | `scripts/remote grep -c "the platform is ready" /var/log/simteleop-bootstrap.log` | `1` (the line is followed by a usage banner, so `tail` does not show it) |
 | `scripts/remote simteleop-up` | "ready after N s"; `simteleop-status` lists 3 vials and 4 slots (all free after a fresh start) |
 | `scripts/remote simteleop-agent --check` | three OK lines; the Bedrock line names the model and answers `OK` |
-| `scripts/remote --detach ep1 simteleop-agent --episodes 1 --out /home/ubuntu/simteleop/runs/ep1`, then `--wait ep1` | `RESULT: 1/1 episodes succeeded by ground truth`; the manifest's place verdict has `tilt_deg` < 15 and `seated: true` |
+| `scripts/remote --detach ep1 simteleop-agent --episodes 1 --out /home/ubuntu/simteleop/runs/ep1`, then `--wait ep1` | `RESULT: 1/1 episodes succeeded by ground truth`; the manifest's place verdict has `success: true`, `tilt_deg` within the 26° criterion and `seated: true` |
 | `scripts/remote simteleop-publish agent_vials_to_rack` | `UPLOADED s3://…/datasets/agent_vials_to_rack/` |
 | `python -m pytest -q` at the repository root | unit tests pass (protocol, geometry, tool text, solution identity; no simulator needed) |

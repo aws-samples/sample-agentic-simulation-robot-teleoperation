@@ -26,33 +26,78 @@ from .scene_state import SceneReader
 
 Motion = Generator[torch.Tensor, None, dict[str, Any]]
 
-STEP_HZ = 60.0  # env steps per second: sim dt 1/120 with decimation 2 (workshop config)
+STEP_HZ = 60.0  # env steps per second: sim dt 1/120 with decimation 2 (task_cfg)
 JAW_OPEN_RAD = math.radians(60.0)
 JAW_CLOSED_RAD = math.radians(-8.0)
+#: Squeeze past the stall when closing on an object. On Newton the contact yields under a firm
+#: squeeze: at 8-12 deg the jaw kept closing through the vial over 1.5 s (stall -0.5 deg -> -12 deg)
+#: and squeezed it out of the fingers mid-lift (traced 2026-11-28); 4 deg lost 4 of 6, 2 deg held.
+SQUEEZE_DEG = float(__import__("os").environ.get("SIMTELEOP_SQUEEZE_DEG", "2"))
+#: Jaw/vial contact force (N) at which a closing jaw stops advancing (see gripper()).
+GRASP_FORCE_N = float(__import__("os").environ.get("SIMTELEOP_GRASP_FORCE_N", "8"))
+#: Below this pinch force the jaw target is nudged closed while a vial is held (see _hold_pinch()).
+HOLD_FORCE_N = float(__import__("os").environ.get("SIMTELEOP_HOLD_FORCE_N", "4"))
+PINCH_STEP_DEG = 0.15
+#: How far a commanded joint target may lead the measured joint during an IK move (see move_ee).
+MAX_TARGET_LEAD_RAD = math.radians(20.0)
 
 
 def _t(reader: SceneReader, values) -> torch.Tensor:
     return torch.as_tensor(np.asarray(values, dtype=np.float32), device=reader.env.device)
 
 
-def hold(reader: SceneReader, steps: int) -> Motion:
-    """Keep the current targets for ``steps`` steps (settling)."""
+def hold(reader: SceneReader, steps: int, keep_pinch: bool = True) -> Motion:
+    """Keep the current targets for ``steps`` steps (settling); the pinch is kept up while holding."""
     targets = reader.last_targets.clone()
     for _ in range(steps):
+        if keep_pinch:
+            targets[5] = _hold_pinch(reader, float(targets[5]))
         yield targets
     return {"held_steps": steps}
 
+def _hold_pinch(reader: SceneReader, jaw_target: float) -> float:
+    """Keep a held vial pinched while the arm moves.
 
-def move_joints(reader: SceneReader, goal_rad, duration_s: float = 2.0, settle_s: float = 0.4, tol_rad: float = 0.03) -> Motion:
+    Newton's soft jaw/vial contact relaxes as the arm reorients: traced 2026-11-29, the pinch force
+    fell from 7 N to 0 over 1.5 s with the jaw target frozen, and the vial slid out while being
+    stood up (7 of 16 lifts). When a vial is in contact and the force is below ``HOLD_FORCE_N``,
+    the jaw target advances by a small step per sim step (closing), bounded by the joint limit, and
+    backs off a little above ``GRASP_FORCE_N`` so the pinch never becomes the crushing squeeze that
+    pushed the vial out before. Returns the new jaw target; unchanged when nothing is held.
+    """
+    if not reader.contact_vials(force_threshold_n=0.3) and reader.contact_force_max() <= 0.3:
+        return jaw_target
+    f = reader.contact_force_max()
+    lo5 = geo.joint_limits_rad()[0][5]
+    if f < HOLD_FORCE_N:
+        return max(lo5, jaw_target - math.radians(PINCH_STEP_DEG))
+    if f > 2.0 * GRASP_FORCE_N:
+        return jaw_target + math.radians(PINCH_STEP_DEG)
+    return jaw_target
+
+
+def move_joints(reader: SceneReader, goal_rad, duration_s: float = 2.0, settle_s: float = 0.4, tol_rad: float = 0.03, keep_pinch: bool = True) -> Motion:
     """Linear interpolation of all six joints from the current targets to ``goal_rad``."""
     goal = geo.clamp_joints(goal_rad)
     start = reader.last_targets.detach().cpu().numpy()
     n = max(1, int(duration_s * STEP_HZ))
+    # The jaw follows the pinch hold (not the interpolation) while a vial is held, so a joint-space
+    # move with the vial in hand cannot open the fingers; callers that want to move the jaw use gripper().
+    jaw = float(start[5])
+    holding = keep_pinch and bool(reader.contact_vials(force_threshold_n=0.3))
     for i in range(1, n + 1):
         a = i / n
-        yield _t(reader, start + a * (goal - start))
+        t = start + a * (goal - start)
+        if holding:
+            jaw = _hold_pinch(reader, jaw)
+            t[5] = jaw
+        yield _t(reader, t)
     for _ in range(int(settle_s * STEP_HZ)):
-        yield _t(reader, goal)
+        t = goal.copy()
+        if holding:
+            jaw = _hold_pinch(reader, jaw)
+            t[5] = jaw
+        yield _t(reader, t)
     q = reader.joints().detach().cpu().numpy()
     err = np.abs(q - goal)
     return {
@@ -65,31 +110,38 @@ def move_joints(reader: SceneReader, goal_rad, duration_s: float = 2.0, settle_s
 
 def gripper(reader: SceneReader, opening_rad: float, duration_s: float = 0.8, settle_s: float = 0.5) -> Motion:
     """Drive only the jaw. The verdict says whether it stalled (contact) short of the target."""
-    goal = float(np.clip(opening_rad, geo.joint_limits_rad()[0][5], geo.joint_limits_rad()[1][5]))
+    # Closing stops on contact FORCE. Measured 2026-11-29 on the 20 g vial (Newton, friction 3.0):
+    # the fingertips meet the 29 mm vial at a jaw angle near 0 deg with 17 N of pinch; the old fixed
+    # target (-8 deg, fingertip gap 16 mm) then squeezed the soft contact through the vial -- force
+    # fell to 6 N, the tips ended above the axis, and the vial popped out in the lift. So the target
+    # advances in small steps and freezes once the jaw/vial force exceeds GRASP_FORCE_N, plus a small
+    # extra angle (SQUEEZE_DEG) to keep the pinch under load. Opening is unchanged.
+    lo5, hi5 = geo.joint_limits_rad()[0][5], geo.joint_limits_rad()[1][5]
+    goal = float(np.clip(opening_rad, lo5, hi5))
     targets = reader.last_targets.clone()
     start = float(targets[5])
+    closing = goal < start
     n = max(1, int(duration_s * STEP_HZ))
+    stall_at = None
     for i in range(1, n + 1):
         targets[5] = start + (goal - start) * i / n
         yield targets.clone()
+        if closing and i % 3 == 0 and reader.contact_force_max() > GRASP_FORCE_N:
+            stall_at = float(reader.joints()[5])
+            break
+    if stall_at is not None:
+        targets[5] = max(lo5, stall_at - math.radians(SQUEEZE_DEG))
     history = []
     for _ in range(int(settle_s * STEP_HZ)):
         yield targets.clone()
         history.append(float(reader.joints()[5]))
     final = history[-1] if history else float(reader.joints()[5])
-    stalled = abs(final - goal) > math.radians(2.0) and (len(history) < 2 or abs(history[-1] - history[-2]) < math.radians(0.2))
-    if stalled and goal < final:
-        # Closing on an object: hold a light squeeze (4 deg past the stall) rather than the full
-        # closed target. The jaw actuator's full squeeze reacts through the soft wrist joints
-        # (Wrist_Roll stiffness 7, Wrist_Pitch 12) and deflects the tool; measured 2026-09-29: the
-        # lift after a hard squeeze folded the arm (27 deg orientation error, 4 cm position error).
-        targets[5] = final - math.radians(4.0)
-        for _ in range(int(0.2 * STEP_HZ)):
-            yield targets.clone()
+    stalled = stall_at is not None or (abs(final - goal) > math.radians(2.0) and (len(history) < 2 or abs(history[-1] - history[-2]) < math.radians(0.2)))
     return {
         "target_rad": goal,
         "jaw_rad": final,
         "stalled": bool(stalled),
+        "stopped_on_force_n": round(reader.contact_force_max(), 2) if stall_at is not None else None,
         "contact_vials": reader.contact_vials(),
     }
 
@@ -109,8 +161,6 @@ class IKSolver:
         self.reader = reader
         self.robot = reader.robot
         self.arm_ids = reader.joint_ids[:5]
-        # For a fixed-base articulation the Jacobian rows start at the first link after the root.
-        self.jacobi_idx = reader.ee_idx - 1
         self.rot_weight = rot_weight
         self.damping = damping
 
@@ -120,7 +170,7 @@ class IKSolver:
         ee_p, ee_q = self.reader.ee_pose_w()
         ee_p = ee_p.detach().cpu().numpy().astype(float)
         ee_q = geo.quat_normalize(ee_q.detach().cpu().numpy().astype(float))
-        jac = self.robot.root_physx_view.get_jacobians()[0, self.jacobi_idx, :, :][:, self.arm_ids].detach().cpu().numpy().astype(float)  # (6, 5)
+        jac = self.reader.jacobian_ee()[:, self.arm_ids].detach().cpu().numpy().astype(float)  # (6, 5)
         pos_err = np.asarray(target_pos_w, dtype=float) - ee_p
         # Orientation error as a rotation vector: q_err = q_target * conj(q_now).
         q_err = geo.quat_mul(target_quat_w, [ee_q[0], -ee_q[1], -ee_q[2], -ee_q[3]])
@@ -132,7 +182,7 @@ class IKSolver:
         e = np.concatenate([pos_err, rot_err]) * w
         jw = jac * w[:, None]
         dq = jw.T @ np.linalg.solve(jw @ jw.T + (self.damping ** 2) * np.eye(6), e)
-        q_now = self.robot.data.joint_pos[0, self.arm_ids].detach().cpu().numpy().astype(float)
+        q_now = self.reader.joints()[:5].detach().cpu().numpy().astype(float)
         return q_now + dq
 
 
@@ -147,8 +197,13 @@ def move_ee(
     max_step_rad: float = 0.03,
     path_speed_mps: float = 0.12,
     rot_weight: float | None = None,
+    keep_pinch: bool = True,
 ) -> Motion:
     """Servo the gripper to a world pose with differential IK, one small joint step per sim step.
+
+    ``keep_pinch=False`` leaves the jaw target alone: after a release the vial may still lean on a
+    finger with more than the hold's 0.3 N, and the pinch hold would close the jaw on it again
+    (2026-11-30: 3 of 18 placed vials still in the jaw after the retreat, 3 more knocked to 26-32 deg).
 
     Ends when the position residual is under ``pos_tol_m`` and the tool axis within
     ``axis_tol_deg`` of the target's, or at the timeout. The verdict carries both residuals; with a
@@ -191,7 +246,16 @@ def move_ee(
         if biggest > max_step_rad:  # scale the whole step: per-joint clipping bends the direction
             delta = delta * (max_step_rad / biggest)
         targets = reader.last_targets.clone()
-        targets[:5] = _t(reader, np.clip(q_now[:5] + delta, lo[:5], hi[:5]))
+        # Integrate the IK step into the COMMANDED target, not the measured joints. The SO-101's
+        # position servos sag 3-6 deg under gravity at these gains (elbow 15 Nm/rad, 3.35 Nm cap;
+        # measured 2026-11-27 on the Isaac Lab 3.0 asset); a target that only leads the measured
+        # joint by max_step_rad cannot lift the arm, so descents worked and every lift stalled 8 cm
+        # short. The lead over the measured joint is capped so a blocked tool (finger on the mat,
+        # vial against the rack) does not wind the torque up without limit.
+        lead = np.clip(targets[:5].detach().cpu().numpy() + delta - q_now[:5], -MAX_TARGET_LEAD_RAD, MAX_TARGET_LEAD_RAD)
+        targets[:5] = _t(reader, np.clip(q_now[:5] + lead, lo[:5], hi[:5]))
+        if keep_pinch:
+            targets[5] = _hold_pinch(reader, float(targets[5]))
         yield targets
         tcp_p, _ = reader.tcp_pose_w()
         pos_err = float(np.linalg.norm(tcp_p - tcp_target_w))
@@ -269,3 +333,48 @@ def chain(*motions: Motion) -> Motion:
         r = yield from m
         results.append(r)
     return {"steps": results}
+
+
+def move_ee_planned(
+    reader: SceneReader,
+    ik: IKSolver,
+    target_pos_w,
+    target_quat_w,
+    duration_s: float = 2.0,
+    max_pos_err_m: float = 0.02,
+    max_rot_err_deg: float = 15.0,
+    settle_timeout_s: float = 2.0,
+    pos_tol_m: float = 0.006,
+    axis_tol_deg: float = 8.0,
+    path_speed_mps: float = 0.12,
+) -> Motion:
+    """Solve the whole pose first, go there in joint space, then let the servo take out the residual.
+
+    The global solve (``SceneReader.kin``) tries the elbow-up seeds, enforces joint limits and reports
+    the pose residual BEFORE anything moves: an unreachable pose is refused here with its error, instead
+    of after 5 s of servoing. It also fixes the branch and the roll about the tool axis, which the local
+    servo on this asset got wrong for the right-hand vials (jaw closed beside the vial, 2026-11-28).
+    The caller specifies the fingertip (TCP) pose like ``move_ee``.
+    """
+    from .kinematics import branch_seeds
+    from .scene_state import TCP_OFFSET_LOCAL
+
+    tcp_target_w = np.asarray(target_pos_w, dtype=float)
+    target_quat_w = geo.quat_normalize(target_quat_w)
+    link_p = tcp_target_w - geo.quat_rotate(target_quat_w, TCP_OFFSET_LOCAL)
+    q_now = reader.joints().detach().cpu().numpy().astype(float)
+    sol = reader.kin.solve(link_p, target_quat_w, q_now, seeds=branch_seeds(link_p, q_now))
+    plan = {
+        "planned": True,
+        "plan_position_error_m": sol["position_error_m"],
+        "plan_orientation_error_deg": sol["orientation_error_deg"],
+        "plan_joints_deg": [round(math.degrees(float(x))) for x in sol["q"]],
+    }
+    if sol["position_error_m"] > max_pos_err_m or sol["orientation_error_deg"] > max_rot_err_deg:
+        tcp_p, _ = reader.tcp_pose_w()
+        return {**plan, "converged": False, "reachable": False, "position_error_m": float(np.linalg.norm(tcp_p - tcp_target_w)), "axis_error_deg": None, "orientation_error_deg": None, "joints_deg": [round(math.degrees(float(x))) for x in q_now], "tcp_position": [float(x) for x in tcp_p], "steps": 0}
+    q_goal = reader.last_targets.detach().cpu().numpy().copy()
+    q_goal[:5] = sol["q"]
+    log_joint = yield from move_joints(reader, q_goal, duration_s=duration_s, settle_s=0.2)
+    res = yield from move_ee(reader, ik, tcp_target_w, target_quat_w, timeout_s=settle_timeout_s, pos_tol_m=pos_tol_m, axis_tol_deg=axis_tol_deg, path_speed_mps=path_speed_mps)
+    return {**plan, "reachable": True, "joint_move": {k: log_joint.get(k) for k in ("reached", "max_arm_error_rad")}, **res}

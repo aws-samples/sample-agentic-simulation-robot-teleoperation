@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Liveness: container up, env server answering, what it holds.
+# Liveness: env server process up and answering, what it holds.
 set -eo pipefail
-if ! docker ps --format '{{.Names}}' | grep -qx simteleop_sim; then echo "simteleop_sim: not running (simteleop-up)"; exit 1; fi
-echo "simteleop_sim: $(docker ps --filter name=simteleop_sim --format '{{.Status}}')"
+PIDF=/home/ubuntu/simteleop/run/env_server.pid
+if [ ! -f "$PIDF" ] || ! kill -0 "$(cat "$PIDF")" 2>/dev/null; then echo "env server: not running (simteleop-up)"; exit 1; fi
+echo "env server: pid $(cat "$PIDF"), up $(ps -o etime= -p "$(cat "$PIDF")" | tr -d ' '), log /home/ubuntu/simteleop/logs/env_server.log"
 python3 - <<'PY'
 import json, socket
 try:
@@ -17,6 +18,6 @@ try:
     print(f"vials: {[(v['name'], 'rack' if v['in_rack'] else 'mat') for v in st['vials']]}; slots free {st['rack_slots_free']}")
     print(f"recording: {st.get('recording')}")
 except Exception as e:
-    print(f"env server: NOT ANSWERING ({e}); docker logs --tail 30 simteleop_sim")
+    print(f"env server: NOT ANSWERING ({e}); tail -30 /home/ubuntu/simteleop/logs/env_server.log")
     raise SystemExit(1)
 PY

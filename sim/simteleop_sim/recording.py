@@ -1,12 +1,15 @@
-"""Episode recording through the workshop's own ``LeRobotRecorder``.
+"""Episode recording to a LeRobot v3 dataset through ``lerobot``'s own ``LeRobotDataset`` writer.
 
-Using the workshop recorder unchanged is the point: a dataset recorded by the agent has the same
-features, scaling (LeRobot −100..100 units) and camera names as one recorded with a leader arm, so
-the workshop's ``lerobot_eval`` and training recipes apply without conversion.
+The dataset has the same features, scaling (LeRobot -100..100 units) and camera names as one
+recorded from a leader arm with the real SO-101, so the usual LeRobot training and evaluation recipes
+apply without conversion: ``action`` and ``observation.state`` (6 joints, LeRobot names), and one
+``observation.images.<camera>`` video stream per camera.
 
 What is added on top is a JSON manifest per episode (``<root>/manifests/episode_<n>.json``) with the
-task string, the agent's tool calls and the measured verdict — the recorder itself has no notion of
+task string, the agent's tool calls and the measured verdict -- the dataset itself has no notion of
 success.
+
+``lerobot`` is imported lazily: the env server runs without it when recording is off.
 """
 from __future__ import annotations
 
@@ -14,12 +17,13 @@ import json
 import os
 import shutil
 import time
-from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import torch
 
 from simteleop_common import geometry as geo
+from simteleop_common.protocol import LEROBOT_NAMES
 
 
 def _episodes_on_disk(root: str) -> int:
@@ -33,34 +37,44 @@ def _episodes_on_disk(root: str) -> int:
         return 0
 
 
+def _features(cameras: dict[str, dict[str, int]]) -> dict[str, dict[str, Any]]:
+    feats: dict[str, dict[str, Any]] = {
+        "action": {"dtype": "float32", "shape": (len(LEROBOT_NAMES),), "names": list(LEROBOT_NAMES)},
+        "observation.state": {"dtype": "float32", "shape": (len(LEROBOT_NAMES),), "names": list(LEROBOT_NAMES)},
+    }
+    for cam, size in cameras.items():
+        feats[f"observation.images.{cam}"] = {"dtype": "video", "shape": (3, int(size["height"]), int(size["width"])), "names": ["channels", "height", "width"]}
+    return feats
+
+
 class EpisodeRecorder:
     def __init__(self, env, cameras: dict[str, dict[str, int]], repo_id: str, root: str, task_name: str, fps: int = 30, max_minutes: float = 6.0):
-        from sim_to_real_so101.utils.lerobot_recorder import LeRobotRecorder
+        from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
         self.fps = fps
         self.cameras = cameras
         self.root = root
         self.repo_id = repo_id
         self.task_name = task_name
+        self.max_frames = int(max_minutes * 60 * fps)
         self.device = env.unwrapped.device
-        self.rec = LeRobotRecorder(task_name=task_name, repo_id=repo_id, dataset_root=root, fps=fps, device=self.device, cameras=cameras)
-        # The workshop buffer holds two minutes; agent episodes are longer. (The attribute is spelled
-        # this way upstream.)
-        self.rec.capcity = int(max_minutes * 60 * fps)
-        # LeRobotDataset.create writes meta/info.json immediately, but a dataset with zero episodes has
-        # no episode metadata and LeRobotDataset() then falls back to the Hub (401 for a local repo id).
-        # A resume is only possible once one episode was saved, so clear an episode-less shell.
+        # A dataset directory with zero saved episodes cannot be resumed (no episode metadata yet);
+        # clear such a shell and create afresh.
         if os.path.isdir(root) and _episodes_on_disk(root) == 0:
-            print(f"[recording] {root} exists with no saved episodes; starting fresh (lerobot cannot reopen an episode-less dataset offline)", flush=True)
+            print(f"[recording] {root} exists with no saved episodes; starting fresh", flush=True)
             shutil.rmtree(root)
-        # Manifests are numbered like the dataset's episodes: continue from what is already on disk
-        # (a restart of the server used to start at 0 again and overwrote the first manifest).
         self.first_index = _episodes_on_disk(root)
-        self.rec.init_dataset()
+        if self.first_index:
+            self.ds = LeRobotDataset.resume(repo_id, root=root, streaming_encoding=True)
+            print(f"[recording] resuming {root} at episode {self.first_index}", flush=True)
+        else:
+            self.ds = LeRobotDataset.create(repo_id, fps, _features(cameras), root=root, robot_type="so101_follower", use_videos=True, streaming_encoding=True)
+            print(f"[recording] created {root} ({', '.join(cameras)})", flush=True)
         self.active = False
         self.frames = 0
         self.episodes_saved = 0
         self.started_at = 0.0
+        self.saving_s = 0.0
         self.events: list[dict[str, Any]] = []
         os.makedirs(os.path.join(root, "manifests"), exist_ok=True)
 
@@ -81,18 +95,21 @@ class EpisodeRecorder:
         n = self.frames
         if n == 0:
             return self.status()
-        # Synchronous call into the recorder's own handler (it only checks the event name), which
-        # copies the buffers and queues the episode for the writer thread.
-        self.rec.save_episode(SimpleNamespace(event_name=self.rec.STOP_RECORDING_EVENT))
+        # Synchronous: with streaming encoding the frames were encoded as they arrived, so this is the
+        # parquet write and metadata update (a second or two). Nothing moves in the sim meanwhile.
+        t0 = time.time()
+        self.ds.save_episode()
+        self.saving_s = round(time.time() - t0, 2)
         self.episodes_saved += 1
         idx = self.first_index + self.episodes_saved - 1
         manifest = {
-            "episode_index_hint": idx,
+            "episode_index": idx,
             "repo_id": self.repo_id,
             "task": self.task_name,
             "fps": self.fps,
             "frames": n,
             "wall_seconds": round(time.time() - self.started_at, 1),
+            "save_seconds": self.saving_s,
             "verdict": verdict,
             "events": self.events,
         }
@@ -101,8 +118,11 @@ class EpisodeRecorder:
         return {**self.status(), "saved_frames": n, "manifest": manifest}
 
     def cancel(self) -> dict[str, Any]:
-        if self.active:
-            self.rec.cancel_recording(SimpleNamespace(event_name=self.rec.CANCEL_RECORDING_EVENT))
+        if self.active or self.frames:
+            try:
+                self.ds.clear_episode_buffer()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[recording] clear_episode_buffer: {exc}", flush=True)
         self.active = False
         self.frames = 0
         return self.status()
@@ -112,7 +132,7 @@ class EpisodeRecorder:
             self.events.append({"t": round(time.time() - self.started_at, 2), **event})
 
     def status(self) -> dict[str, Any]:
-        return {"active": self.active, "frames": self.frames, "episodes_saved": self.episodes_saved, "pending_writes": self.rec.episode_queue.qsize()}
+        return {"active": self.active, "frames": self.frames, "episodes_saved": self.episodes_saved, "pending_writes": 0, "last_save_seconds": self.saving_s}
 
     # ------------------------------------------------------------------ frames
     def push(self, obs: dict, joint_targets_rad: torch.Tensor, joint_pos_rad: torch.Tensor) -> None:
@@ -122,16 +142,28 @@ class EpisodeRecorder:
         visual = obs.get("visual")
         if visual is None:
             return
-        action = torch.tensor(geo.rad_to_lerobot(joint_targets_rad.detach().cpu().tolist()), dtype=torch.float32, device=self.device)
-        state = torch.tensor(geo.rad_to_lerobot(joint_pos_rad.detach().cpu().tolist()), dtype=torch.float32, device=self.device)
-        rgb = {cam: visual[f"rgb_{cam}"][0] for cam in self.cameras}
-        depth = {cam: visual[f"depth_{cam}"][0] for cam in self.cameras if f"depth_{cam}" in visual}
-        seg = {cam: visual[f"instance_id_seg_{cam}"][0][..., :3] for cam in self.cameras if f"instance_id_seg_{cam}" in visual}
-        self.rec.push_frame_to_buffer(action, state, rgb, depth, seg)
+        if self.frames >= self.max_frames:
+            print(f"[recording] episode reached {self.max_frames} frames; further frames dropped", flush=True)
+            return
+        frame: dict[str, Any] = {
+            "action": np.asarray(geo.rad_to_lerobot(joint_targets_rad.detach().cpu().tolist()), dtype=np.float32),
+            "observation.state": np.asarray(geo.rad_to_lerobot(joint_pos_rad.detach().cpu().tolist()), dtype=np.float32),
+            "task": self.task_name,
+        }
+        for cam in self.cameras:
+            img = visual[f"rgb_{cam}"]
+            img = img.torch if hasattr(img, "torch") else img
+            arr = img[0].detach().cpu().numpy()
+            if arr.dtype != np.uint8:
+                arr = np.clip(arr * 255.0, 0, 255).astype(np.uint8) if arr.max() <= 1.0 else arr.astype(np.uint8)
+            frame[f"observation.images.{cam}"] = np.ascontiguousarray(arr[..., :3])
+        self.ds.add_frame(frame)
         self.frames += 1
 
     def wait_for_writes(self, timeout_s: float = 600.0) -> bool:
-        t0 = time.time()
-        while self.rec.episode_queue.qsize() > 0 and time.time() - t0 < timeout_s:
-            time.sleep(1.0)
-        return self.rec.episode_queue.qsize() == 0
+        try:
+            self.ds.finalize()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[recording] finalize: {exc}", flush=True)
+            return False
+        return True

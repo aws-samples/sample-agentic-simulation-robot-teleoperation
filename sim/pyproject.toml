@@ -4,12 +4,34 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "simteleop-sim"
-version = "0.1.0"
-description = "Env server exposing the NVIDIA SO-101 workshop tasks to an agent over TCP"
-requires-python = ">=3.10"
-# Isaac Lab, torch, gymnasium and sim_to_real_so101 come from the workshop container; only what is
-# not already there is listed.
+version = "0.2.0"
+description = "Env server exposing an SO-101 vials-to-rack task on Isaac Lab 3.0 to an agent over TCP"
+requires-python = ">=3.12"
+# Isaac Lab 3.0, torch, warp, gymnasium, the standalone PhysX/RTX libraries and isaaclab_tutorial come
+# from the tutorial's locked `uv` project (bootstrap/60_sim_venv.sh); only what is not already there
+# is listed. Installed with --no-deps into that venv.
 dependencies = ["simteleop-common", "numpy", "Pillow"]
+
+[project.optional-dependencies]
+# What lerobot.datasets needs at import and when writing a v3 dataset. lerobot itself is installed
+# --no-deps so none of the tutorial's pins (torch, numpy) move; this is its dataset-side footprint.
+lerobot = [
+    "datasets>=4.0,<5",
+    "huggingface-hub>=1.31,<3",
+    "pyarrow>=21",
+    "pandas>=2.2",
+    "av>=15,<16",
+    "fsspec>=2023.5",
+    "einops>=0.8,<0.9",
+    "draccus>=0.11.6,<0.12",
+    "safetensors>=0.4.3,<1",
+    "filelock>=3.12",
+    "packaging>=24.2",
+    "termcolor>=2.4",
+    "tqdm>=4.66",
+    "requests>=2.32",
+    "jsonlines>=4",
+]
 
 [tool.setuptools.packages.find]
 include = ["simteleop_sim*"]

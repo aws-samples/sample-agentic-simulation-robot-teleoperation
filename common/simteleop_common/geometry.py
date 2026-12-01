@@ -25,7 +25,7 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
-from .protocol import JOINT_NAMES, USD_JOINT_RANGE_DEG
+from .protocol import JAW_JOINT, JOINT_NAMES, USD_JOINT_RANGE_DEG
 
 VIAL_RADIUS_M = 0.017
 VIAL_LENGTH_M = 0.1165
@@ -33,8 +33,12 @@ VIAL_LENGTH_M = 0.1165
 #: cylinder is ~0.041 m up the axis from the prim origin.
 VIAL_AXIS_CENTRE_OFFSET_M = 0.041
 RACK_FOOTPRINT_M = 0.12
+#: The rack origin is not a corner: the tutorial rack's 12 cm collision cage is centred 3 cm from the
+#: origin in x and y (hole centres at 0 and 0.06), so rack-local x, y run from -0.03 to 0.09.
+RACK_FOOTPRINT_MIN_M = -0.03
+RACK_FOOTPRINT_MAX_M = RACK_FOOTPRINT_MIN_M + RACK_FOOTPRINT_M
 RACK_TOP_Z_M = 0.073
-RACK_SLOT_ENTRY_Z_M = 0.10
+RACK_SLOT_ENTRY_Z_M = 0.073  # the rim: the tutorial's RACK_RIM_HEIGHT above the rack origin (the asset's top_* markers sit at 0.10, above the rim)
 
 # --------------------------------------------------------------------------- units
 
@@ -49,7 +53,7 @@ def rad_to_lerobot(q_rad: Sequence[float]) -> list[float]:
     for name, q in zip(JOINT_NAMES, q_rad):
         lo, hi = USD_JOINT_RANGE_DEG[name]
         n = (math.degrees(q) - lo) / (hi - lo)  # 0..1
-        out.append(n * 100.0 if name == "Jaw" else n * 200.0 - 100.0)
+        out.append(n * 100.0 if name == JAW_JOINT else n * 200.0 - 100.0)
     return out
 
 
@@ -57,7 +61,7 @@ def lerobot_to_rad(v: Sequence[float]) -> list[float]:
     out = []
     for name, x in zip(JOINT_NAMES, v):
         lo, hi = USD_JOINT_RANGE_DEG[name]
-        n = x / 100.0 if name == "Jaw" else (x + 100.0) / 200.0
+        n = x / 100.0 if name == JAW_JOINT else (x + 100.0) / 200.0
         out.append(math.radians(lo + n * (hi - lo)))
     return out
 
@@ -179,7 +183,7 @@ def vial_centre_world(p_vial: Sequence[float], q_vial: Sequence[float]) -> np.nd
 #: cos(15°). The workshop's ``vial_placed_on_rack`` accepts |axis·z| > 0.7 (45°), which passed vials
 #: leaning on the rim of the hole at 33-37° (measured 2026-10-07, five "successful" episodes, all with
 #: the centre 3.5 cm above a seated vial's). A vial standing in a slot measures < 2° from vertical.
-VERTICAL_COS_MIN = 0.966
+VERTICAL_COS_MIN = 0.90  # <= 26 deg: the tutorial's UPRIGHT_ALIGNMENT for this rack, whose collision cage (base plate, corner posts, top rails) lets a seated vial lean ~20 deg against a rail
 #: A vial counts as seated when its LOWER END is at least this far below the slot entry: the hole is
 #: 10 cm deep (a vial on the floor has its bottom at entry - 0.10) and 4 cm of wall around a 3.4 cm
 #: vial in a 4.5 cm hole limits its tilt to ~15 deg. A vial leaning on the rim has its bottom 5-6 cm
@@ -224,7 +228,7 @@ def point_in_rack(
     """Workshop's placement test: rack-local x,y within the footprint and z below the slot entry."""
     r = quat_to_matrix(q_rack)
     local = r.T @ (np.asarray(p, dtype=float) - np.asarray(p_rack, dtype=float))
-    return bool(0.0 <= local[0] <= RACK_FOOTPRINT_M and 0.0 <= local[1] <= RACK_FOOTPRINT_M and local[2] <= z_max)
+    return bool(RACK_FOOTPRINT_MIN_M <= local[0] <= RACK_FOOTPRINT_MAX_M and RACK_FOOTPRINT_MIN_M <= local[1] <= RACK_FOOTPRINT_MAX_M and local[2] <= z_max + 1e-9)
 
 
 def nearest_free_slot(
@@ -305,6 +309,10 @@ def top_down_grasp_pose(p_vial: Sequence[float], q_vial: Sequence[float], hover_
     axis = vial_axis_world(q_vial)
     if np.dot(axis, radial) < 0:
         axis = -axis  # +y (bulk) away from the base
+    # The pivot must lie along the vial: with a top-down approach the only alternative (pivot across
+    # the vial) closes the fingers along the cylinder's length, where there is nothing to pinch
+    # (tried 2026-11-29: the jaw shut 2 cm beside the vial). The two-contact pinch is a free hinge
+    # about the gripper's x axis; the stand-up in primitives.py avoids rotating about it.
     q = tool_orientation(approach, c, tool_axis, pivot_pref=axis)
     return target, q
 
